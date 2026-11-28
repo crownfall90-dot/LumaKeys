@@ -87,6 +87,7 @@ def restore_before_sign_in(config_path: Path):
         window = TrayIcon("LumaKeys", None, lambda: None, [], on_power=power.notify, show_icon=False)
         window.start()
         driver = engine = None
+        connection_key = None
         paused = stopped = animated = False
         next_scan = 0.0
 
@@ -104,10 +105,11 @@ def restore_before_sign_in(config_path: Path):
                 next_scan = 0.0
                 return
             paused = True
-            stopped = event == "shutdown"
+            stopped = event in {"shutdown", "close_app"}
             if driver:
                 engine.stop()
-                driver.blackout()
+                if event != "close_app":
+                    driver.blackout()
                 release()
 
         try:
@@ -121,13 +123,17 @@ def restore_before_sign_in(config_path: Path):
                     candidate = next((item for item in discover() if item.driver_id == selected), None)
                     if candidate is None:
                         release()
-                    elif driver is None:
-                        driver = candidate.driver_factory()
-                        engine = EffectEngine(driver)
-                        if driver.connect() and not _gui_running(folder) and _apply(driver, engine, light):
-                            animated = engine.running
-                        else:
+                    elif candidate.driver_factory:
+                        if driver is not None and connection_key != candidate.connection_key:
                             release()
+                        if driver is None:
+                            connection_key = candidate.connection_key
+                            driver = candidate.driver_factory()
+                            engine = EffectEngine(driver)
+                            if driver.connect() and not _gui_running(folder) and _apply(driver, engine, light):
+                                animated = engine.running
+                            else:
+                                release()
                 time.sleep(.08)
         finally:
             release()

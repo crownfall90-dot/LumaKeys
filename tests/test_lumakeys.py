@@ -4,8 +4,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import drivers
 from drivers.base import BaseKeyboardDriver, DeviceCandidate, KeyDef
@@ -14,8 +15,31 @@ from drivers.desk import DeskDriver
 from drivers.ultimate2 import Ultimate2Driver, _build_packet, _crc16
 from drivers.viper_mini import ViperMiniDriver, _REPORT_SIZE, _report
 from effects import EffectEngine, SOFTWARE_EFFECTS
+from main import LumaKeys
 from settings import load_settings, save_settings
 from updater import parse_version
+
+
+class TestBackgroundLighting(unittest.TestCase):
+    def test_closing_window_flushes_and_leaves_effect_running(self):
+        for visible in (False, True):
+            with self.subTest(tray_visible=visible):
+                app = SimpleNamespace(
+                    apply_job="apply", save_job="save", saving_error=False,
+                    config_data={"minimize_to_tray": visible}, after_cancel=Mock(),
+                    _apply_lights=Mock(), _persist_light=Mock(), withdraw=Mock(),
+                    engine=Mock(), tray=Mock(),
+                )
+                app._flush_light_changes = lambda apply: LumaKeys._flush_light_changes(app, apply)
+                LumaKeys._close_window(app)
+                self.assertIsNone(app.apply_job)
+                self.assertIsNone(app.save_job)
+                app._apply_lights.assert_called_once()
+                app._persist_light.assert_called_once()
+                app.withdraw.assert_called_once()
+                app.tray.set_visible.assert_called_once_with(visible)
+                app.engine.stop.assert_not_called()
+                app.tray.stop.assert_not_called()
 
 
 class _DummyDriver(BaseKeyboardDriver):
@@ -167,6 +191,8 @@ class DeskAndDiscoveryTests(unittest.TestCase):
         self.assertEqual(pkt[:2], b"\x81\x04")
         crc_le = int.from_bytes(pkt[8:10], "little")
         self.assertEqual(crc_le, _crc16(payload))
+        pkt_no_crc = _build_packet(6, 0x123, with_crc=False)
+        self.assertEqual(int.from_bytes(pkt_no_crc[8:10], "little"), 0)
         drv = Ultimate2Driver("dummy-pad")
         self.assertEqual(len(drv.keys), 2)
         self.assertFalse(drv.connected)

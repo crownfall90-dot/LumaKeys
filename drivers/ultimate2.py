@@ -23,8 +23,10 @@ _CMD_READ = 2
 _CMD_COMMIT = 6
 _CMD_REPORT = 7
 _CMD_SET_THEME = 0x40
-_CMD_DONGLE_CONN = 0x0120
+_CMD_GET_THEME = 0x41
 _COMMIT_SUB = 0x123
+_QUERY_PAD = b"\x81\x04\x21\x01\x00\x00\x06"
+_ANSWER_PAD = b"\x02\x04\x04\x00\x21\x01"
 
 ULTIMATE2_MODES = [
     ModeDef(4, "Свой цвет (кольца)"),
@@ -42,10 +44,11 @@ def _crc16(data: bytes) -> int:
     return crc
 
 
-def _build_packet(cmd: int, sub: int = 0, data: bytes = b"", total: int = 0, offset: int = 0, length: int | None = None) -> bytes:
+def _build_packet(cmd: int, sub: int = 0, data: bytes = b"", total: int = 0, offset: int = 0, length: int | None = None, with_crc: bool = True) -> bytes:
     length = len(data) if length is None else length
     padded = data.ljust(length, b"\x00")
-    header = struct.pack("<HHHHII", cmd, sub, length, _crc16(padded), total, offset)
+    crc = _crc16(padded) if with_crc else 0
+    header = struct.pack("<HHHHII", cmd, sub, length, crc, total, offset)
     return (b"\x81\x04" + header + padded).ljust(_REPORT_SIZE, b"\x00")
 
 
@@ -109,11 +112,20 @@ class Ultimate2Driver(BaseKeyboardDriver):
             dev.set_nonblocking(0)
             self.device = dev
             if self.pid == PID_DONGLE:
-                res = self._exchange(_build_packet(_CMD_DONGLE_CONN), _CMD_DONGLE_CONN, timeout_ms=250)
-                if not res or not res[1] or res[1][0] != 1:
+                self.device.write(_QUERY_PAD.ljust(_REPORT_SIZE, b"\x00"))
+                deadline = time.monotonic() + 0.25
+                pad_online = False
+                while time.monotonic() < deadline:
+                    raw = bytes(self.device.read(_REPORT_SIZE, 50))
+                    if raw and len(raw) >= 6 and raw[:6] == _ANSWER_PAD:
+                        pad_online = True
+                        break
+                    time.sleep(0.01)
+                if not pad_online:
                     self.disconnect()
                     return False
-            self._slot = self._active_slot()
+            self._ensure_slot0()
+            self._slot = 0
             self._worker_stop.clear()
             self._worker_wake.clear()
             self._worker_thread = Thread(target=self._push_worker, daemon=True)
@@ -138,6 +150,23 @@ class Ultimate2Driver(BaseKeyboardDriver):
             self.device = None
         self._last_rgb = None
         self._pending_pair = None
+
+    def _ensure_slot0(self) -> None:
+        res = self._exchange(_build_packet(_CMD_READ, 0, total=_CFG_SIZE, offset=0, length=44), _CMD_READ, timeout_ms=300)
+        if not res or len(res[1]) < 20:
+            return
+        slot_flag = struct.unpack_from("<I", res[1], 0)[0]
+        cur_slot = struct.unpack_from("<H", res[1], 18)[0]
+        if slot_flag != _SLOT_FLAG or cur_slot != 0:
+            hdr = bytearray(res[1])
+            struct.pack_into("<I", hdr, 0, _SLOT_FLAG)
+            struct.pack_into("<H", hdr, 18, 0)
+            self._exchange(_build_packet(_CMD_REPORT, 0, with_crc=False), _CMD_REPORT, timeout_ms=200)
+            try:
+                self._exchange(_build_packet(_CMD_WRITE, 0, data=bytes(hdr), total=_CFG_SIZE, offset=0), _CMD_WRITE, timeout_ms=350)
+                self._exchange(_build_packet(_CMD_COMMIT, _COMMIT_SUB, with_crc=False), _CMD_COMMIT, timeout_ms=2500)
+            finally:
+                self._exchange(_build_packet(_CMD_REPORT, 1, with_crc=False), _CMD_REPORT, timeout_ms=200)
 
     def _active_slot(self) -> int:
         res = self._exchange(_build_packet(_CMD_READ, 0, total=_CFG_SIZE, offset=0, length=20), _CMD_READ, timeout_ms=300)
@@ -165,9 +194,9 @@ class Ultimate2Driver(BaseKeyboardDriver):
             return False
         if theme == 5:
             return self._exchange(_build_packet(_CMD_SET_THEME, 5), _CMD_SET_THEME, timeout_ms=350) is not None
-        slot = self._active_slot()
+        slot = self._slot
         packed_rgb = (color[0] << 16) | (color[1] << 8) | color[2]
-        self._exchange(_build_packet(_CMD_REPORT, 0), _CMD_REPORT, timeout_ms=200)
+        self._exchange(_build_packet(_CMD_REPORT, 0, with_crc=False), _CMD_REPORT, timeout_ms=200)
         try:
             if theme == 2:
                 data = struct.pack("<III", _SLOT_FLAG, packed_rgb, 0)
@@ -184,9 +213,9 @@ class Ultimate2Driver(BaseKeyboardDriver):
                 return False
             if self._exchange(_build_packet(_CMD_SET_THEME, theme), _CMD_SET_THEME, timeout_ms=350) is None:
                 return False
-            return self._exchange(_build_packet(_CMD_COMMIT, _COMMIT_SUB), _CMD_COMMIT, timeout_ms=2500) is not None
+            return self._exchange(_build_packet(_CMD_COMMIT, _COMMIT_SUB, with_crc=False), _CMD_COMMIT, timeout_ms=2500) is not None
         finally:
-            self._exchange(_build_packet(_CMD_REPORT, 1), _CMD_REPORT, timeout_ms=200)
+            self._exchange(_build_packet(_CMD_REPORT, 1, with_crc=False), _CMD_REPORT, timeout_ms=200)
 
     def set_hardware_mode(self, mode=4, brightness=4, speed=8, color=(124, 92, 255), rainbow=False) -> bool:
         scale = max(0.0, min(1.0, (brightness - 1) / max(1, self.max_brightness - 1)))
@@ -207,9 +236,13 @@ class Ultimate2Driver(BaseKeyboardDriver):
         left_px = struct.pack("<I", (left[0] << 16) | (left[1] << 8) | left[2]) * 12
         right_px = struct.pack("<I", (right[0] << 16) | (right[1] << 8) | right[2]) * 12
         data = struct.pack("<I", _SLOT_FLAG) + left_px + right_px
-        if not self._write_chunks(1292 + 100 * self._slot, data):
-            return False
-        return self._exchange(_build_packet(_CMD_SET_THEME, 4), _CMD_SET_THEME, timeout_ms=200) is not None
+        self._exchange(_build_packet(_CMD_REPORT, 0, with_crc=False), _CMD_REPORT, timeout_ms=100)
+        try:
+            if not self._write_chunks(1292 + 100 * self._slot, data):
+                return False
+            return self._exchange(_build_packet(_CMD_SET_THEME, 4), _CMD_SET_THEME, timeout_ms=200) is not None
+        finally:
+            self._exchange(_build_packet(_CMD_REPORT, 1, with_crc=False), _CMD_REPORT, timeout_ms=100)
 
     def _push_worker(self) -> None:
         while not self._worker_stop.is_set():
@@ -260,15 +293,13 @@ def _dongle_pad_awake(path: str) -> bool:
     try:
         dev.open_path(path.encode())
         dev.set_nonblocking(0)
-        dev.write(_build_packet(_CMD_DONGLE_CONN))
-        deadline = time.monotonic() + 0.12
+        dev.write(_QUERY_PAD.ljust(_REPORT_SIZE, b"\x00"))
+        deadline = time.monotonic() + 0.15
         while time.monotonic() < deadline:
-            raw = bytes(dev.read(_REPORT_SIZE, 40))
-            if not raw:
-                continue
-            parsed = _parse_reply(raw, _CMD_DONGLE_CONN)
-            if parsed is not None:
-                return bool(parsed[1] and parsed[1][0] == 1)
+            raw = bytes(dev.read(_REPORT_SIZE, 50))
+            if raw and len(raw) >= 6 and raw[:6] == _ANSWER_PAD:
+                return True
+            time.sleep(0.01)
     except OSError:
         pass
     finally:

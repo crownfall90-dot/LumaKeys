@@ -39,3 +39,24 @@ def discover_devices():
     if len(syncable) >= 2 and (has_extra or len(syncable) > 2 or not combos):
         combos.append(sync_all_candidate(syncable))
     return devices + combos
+
+
+def discover_visible_devices():
+    devices = discover_devices()
+    physical = [item for item in devices if item.role not in {"desk", "sync"}]
+    supported = " ".join(item.driver_id.casefold() for item in physical)
+    labels = {item.display_name.split(" · ")[0].casefold() for item in physical}
+    roles = {2: "mouse", 4: "gamepad", 5: "gamepad", 6: "keyboard"}
+    extra = {}
+    for item in enumerate_hid_devices(usage_page=1):
+        product = item.product.strip()
+        vid_pid = f"vid_{item.vid:04x}&pid_{item.pid:04x}"
+        if not product or item.usage not in roles or vid_pid in supported or product.casefold() in labels:
+            continue
+        key = f"hid:{vid_pid}:{product}"
+        # Composite peripherals can expose a mouse emulation interface.
+        if key in extra and item.usage != 6:
+            continue
+        extra[key] = DeviceCandidate(key, product, "Подключено · RGB недоступен",
+                                     None, role=roles[item.usage], can_sync=False)
+    return devices + list(extra.values())

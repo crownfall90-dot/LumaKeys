@@ -18,6 +18,7 @@ _kernel32 = ctypes.windll.kernel32
 
 WM_USER = 0x0400
 WM_TRAYICON = WM_USER + 20
+WM_TRAY_VISIBILITY = WM_USER + 21
 WM_COMMAND = 0x0111
 WM_DESTROY = 0x0002
 WM_CLOSE = 0x0010
@@ -165,6 +166,7 @@ class TrayIcon:
         self._thread: Optional[threading.Thread] = None
         self._wndproc_ref: Optional[WNDPROC] = None
         self._nid: Optional[_NOTIFYICONDATAW] = None
+        self._icon_visible = False
 
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
@@ -176,6 +178,11 @@ class TrayIcon:
         if self._hwnd:
             _user32.PostMessageW(self._hwnd, WM_CLOSE, 0, 0)
 
+    def set_visible(self, visible: bool) -> None:
+        self.show_icon = visible
+        if self._hwnd:
+            _user32.PostMessageW(self._hwnd, WM_TRAY_VISIBILITY, 0, 0)
+
     def _run(self) -> None:
         hinst = _kernel32.GetModuleHandleW(None)
         class_name = f"LumaKeysTray_{id(self)}"
@@ -185,8 +192,11 @@ class TrayIcon:
                 if msg == WM_QUERYENDSESSION:
                     return 1
                 if msg == WM_ENDSESSION:
-                    if wparam and not lparam & (ENDSESSION_CLOSEAPP | ENDSESSION_LOGOFF):
-                        self.on_power("shutdown")
+                    if wparam:
+                        if lparam & ENDSESSION_CLOSEAPP:
+                            self.on_power("close_app")
+                        elif not lparam & ENDSESSION_LOGOFF:
+                            self.on_power("shutdown")
                     return 0
                 if msg == WM_POWERBROADCAST:
                     if wparam == PBT_APMSUSPEND:
@@ -194,6 +204,9 @@ class TrayIcon:
                     elif wparam == PBT_APMRESUMEAUTOMATIC:
                         self.on_power("resume")
                     return 1
+            if msg == WM_TRAY_VISIBILITY:
+                self._set_icon_visibility(hwnd, self.show_icon)
+                return 0
             if msg == WM_TRAYICON:
                 if lparam in (WM_LBUTTONUP, WM_LBUTTONDBLCLK):
                     self.on_show()
@@ -201,8 +214,7 @@ class TrayIcon:
                     self._show_menu(hwnd)
                 return 0
             if msg == WM_DESTROY:
-                if self._nid is not None:
-                    _shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(self._nid))
+                self._set_icon_visibility(hwnd, False)
                 _user32.PostQuitMessage(0)
                 return 0
             return _user32.DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -221,8 +233,7 @@ class TrayIcon:
             return
         self._hwnd = hwnd
 
-        if self.show_icon:
-            self._add_icon(hwnd)
+        self._set_icon_visibility(hwnd, self.show_icon)
 
         msg = wt.MSG()
         while _user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
@@ -230,7 +241,16 @@ class TrayIcon:
             _user32.DispatchMessageW(ctypes.byref(msg))
         self._hwnd = None
 
-    def _add_icon(self, hwnd: int) -> None:
+    def _set_icon_visibility(self, hwnd: int, visible: bool) -> None:
+        if visible == self._icon_visible:
+            return
+        if self._nid is None:
+            self._nid = self._make_icon(hwnd)
+        command = NIM_ADD if visible else NIM_DELETE
+        if _shell32.Shell_NotifyIconW(command, ctypes.byref(self._nid)):
+            self._icon_visible = visible
+
+    def _make_icon(self, hwnd: int) -> _NOTIFYICONDATAW:
         hicon = None
         if self.icon_path and os.path.exists(self.icon_path):
             hicon = _user32.LoadImageW(None, self.icon_path, IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE)
@@ -245,8 +265,7 @@ class TrayIcon:
         nid.uCallbackMessage = WM_TRAYICON
         nid.hIcon = hicon
         nid.szTip = self.tooltip
-        self._nid = nid
-        _shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(nid))
+        return nid
 
     def _show_menu(self, hwnd: int) -> None:
         hmenu = _user32.CreatePopupMenu()

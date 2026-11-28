@@ -67,7 +67,7 @@ class KeyboardPreview(tk.Canvas):
                 self.app.paint_key(key, black)
                 break
 
-    def _draw(self, w, h, keys, palette):
+    def _draw(self, w, h, keys, palette, role):
         self.delete("all")
         glass = palette.use_glass
         base = channels(palette.bg_card)
@@ -94,7 +94,6 @@ class KeyboardPreview(tk.Canvas):
             return
 
         self.parts = []
-        role = self.app.device_role
         if role == "mouse":
             self._draw_mouse(w/2, 49, min(151, (h-67)*.65), h-71, keys, palette)
             return
@@ -128,7 +127,8 @@ class KeyboardPreview(tk.Canvas):
             keys = kb_keys
             if not keys:
                 return
-        cols = max(k.col + k.width for k in keys)
+        offset = min(k.col for k in keys)
+        cols = max(k.col + k.width for k in keys) - offset
         rows = max(k.row for k in keys) + 1
         unit = min(45, (available_width-79) / cols, (h-85) / rows)
         left = (available_width - cols * unit) / 2
@@ -138,7 +138,7 @@ class KeyboardPreview(tk.Canvas):
         rounded(self, left-11, top-9, available_width-left+11, top+rows*unit+9, 14,
                 fill=palette.canvas_bg, outline=palette.border)
         for key in keys:
-            x, y = left + key.col * unit, top + key.row * unit
+            x, y = left + (key.col-offset) * unit, top + key.row * unit
             box = (x+2, y+2, x+key.width*unit-2, y+unit-2)
             rect = rounded(self, *box, min(7, unit*0.18), fill=palette.bg_elev, outline=palette.border)
             mark = self.create_line(x+8, y+unit-6, x+min(key.width*unit-8, 22), y+unit-6,
@@ -233,11 +233,11 @@ class KeyboardPreview(tk.Canvas):
             w, h = self.winfo_width(), self.winfo_height()
             if w < 100 or h < 100:
                 return
-            keys = app.kb.keys if app.kb else app.demo_keys
-            geometry = (w, h, id(keys), app.palette.id, app.light["kind"], app.preview_detail())
+            role, keys = app.preview_content()
+            geometry = (w, h, id(keys), app.palette.id, app.light["kind"], app.preview_detail(), role)
             if geometry != self.geometry_key:
                 self.geometry_key = geometry
-                self._draw(w, h, keys, app.palette)
+                self._draw(w, h, keys, app.palette, role)
                 self.colors = {}
                 self.drawn_hex = {}
             now = time.monotonic() if app.motion else 0

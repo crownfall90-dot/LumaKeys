@@ -1,6 +1,7 @@
 """Rounded, keyboard-operable controls for the LumaKeys interface."""
 import tkinter as tk
 from tkinter import font
+import time
 
 from preview import channels, hex_color, mix, rounded
 
@@ -15,6 +16,10 @@ class PillButton(tk.Canvas):
         self.switch = switch
         self.tint = tint
         self.hover = False
+        self.pressed = False
+        self.enabled = True
+        self.busy = False
+        self.spinner = None
         self.focused = False
         self.animation = None
         self.font = font.Font(family="Segoe UI Semibold", size=10)
@@ -27,24 +32,48 @@ class PillButton(tk.Canvas):
         self.bind("<Leave>", lambda _: self._hover(False))
         self.bind("<FocusIn>", lambda _: self._focus(True))
         self.bind("<FocusOut>", lambda _: self._focus(False))
+        self.bind("<ButtonPress-1>", self._press)
         self.bind("<ButtonRelease-1>", self._click)
         self.bind("<space>", lambda _: self._activate())
         self.bind("<Return>", lambda _: self._activate())
 
     def _click(self, event):
+        self.pressed = False
+        self._draw()
         if 0 <= event.x < self.winfo_width() and 0 <= event.y < self.winfo_height():
             self.focus_set()
             self._activate()
 
     def _activate(self):
+        if self.busy or not self.enabled:
+            return "break"
         if self.switch is None:
             self.invoke()
         else:
             self.switch = not self.switch
             if self.invoke(self.switch) is False:
                 self.switch = not self.switch
-            self._hover(self.hover)
+            if self.winfo_exists():
+                self._hover(self.hover)
         return "break"
+
+    def _press(self, _):
+        if not self.busy and self.enabled:
+            self.pressed = True
+            self._draw()
+
+    def set_busy(self, value):
+        if self.busy == value:
+            return
+        self.busy = value
+        if self.spinner:
+            self.after_cancel(self.spinner)
+            self.spinner = None
+        self._spin()
+
+    def _spin(self):
+        self._draw()
+        self.spinner = self.after(35, self._spin) if self.busy and self.motion() else None
 
     def _fill(self):
         if self.switch:
@@ -55,6 +84,11 @@ class PillButton(tk.Canvas):
 
     def _thumb_target(self):
         return 35 if self.switch else 15
+
+    def set_switch(self, value):
+        if self.switch != value:
+            self.switch = value
+            self._hover(self.hover)
 
     def _hover(self, hover):
         self.hover = hover
@@ -102,16 +136,31 @@ class PillButton(tk.Canvas):
             self.create_oval(x-10, 8, x+10, 29, fill="#10101a", outline="", stipple="gray50")
             self.create_oval(x-10, 7, x+10, 27, fill="#fafaff", outline="")
             return
-        rounded(self, 1, 1, w-1, h-1, min(17, h/2), fill=hex_color(self.shown),
+        inset = 2 if self.pressed and self.motion() else 0
+        rounded(self, 1+inset, 1+inset, w-1-inset, h-1-inset, min(17, h/2),
+                fill=hex_color(self.shown),
                 outline="#a992ff" if self.focused else self.palette.border)
         if self.tint:
-            self.create_oval(12, h/2-4, 20, h/2+4, fill=self.tint, outline=self.palette.border)
-        self.create_text(w/2+(4 if self.tint else 0), h/2, text=self.title,
+            x = 16 if self.title else w/2
+            radius = 4 if self.title else 7
+            self.create_oval(x-radius, h/2-radius, x+radius, h/2+radius,
+                             fill=self.tint, outline=self.palette.border)
+        offset = 13 if self.busy else 4 if self.tint else 0
+        if self.busy:
+            angle = int(time.monotonic()*360) % 360 if self.motion() else 35
+            self.create_arc(12, h/2-6, 24, h/2+6, start=angle, extent=258,
+                            style="arc", outline="#9d82ff", width=2)
+        self._draw_title(w, h, offset)
+
+    def _draw_title(self, w, h, offset):
+        self.create_text(w/2+offset, h/2, text="Ищем…" if self.busy else self.title,
                          fill="#201739" if self.primary else self.palette.fg_text, font=self.font)
 
     def destroy(self):
         if self.animation:
             self.after_cancel(self.animation)
+        if self.spinner:
+            self.after_cancel(self.spinner)
         super().destroy()
 
 
@@ -162,3 +211,170 @@ class Slider(tk.Canvas):
                          outline="#8a65ff" if self.focus_get() == self else self.palette.border)
         self.create_text(self.winfo_width()-1, 14, text=self.display(self.value), anchor="e",
                          fill=self.palette.fg_muted, font=("Segoe UI", 9))
+
+
+_PAINT = {"keyboard": "#ae95ff", "mouse": "#71dbec", "gamepad": "#86eac1", "pc": "#ffc087"}
+
+
+def _device_symbol(canvas, role, x, y, color):
+    if role == "mouse":
+        rounded(canvas, x-8, y-12, x+8, y+12, 8, fill="", outline=color, width=2)
+        canvas.create_line(x, y-11, x, y-2, fill=color, width=2, capstyle=tk.ROUND)
+    elif role == "gamepad":
+        rounded(canvas, x-15, y-7, x+15, y+7, 6, fill="", outline=color, width=2)
+        canvas.create_line(x-10, y, x-4, y, fill=color, width=2, capstyle=tk.ROUND)
+        canvas.create_line(x-7, y-3, x-7, y+3, fill=color, width=2, capstyle=tk.ROUND)
+        for dx in (5, 9):
+            canvas.create_oval(x+dx-1, y-1, x+dx+1, y+1, fill=color, outline="")
+    elif role == "pc":
+        rounded(canvas, x-8, y-12, x+8, y+12, 3, fill="", outline=color, width=2)
+        canvas.create_oval(x-3, y-8, x+3, y-2, outline=color)
+        canvas.create_oval(x-3, y+2, x+3, y+8, outline=color)
+    else:
+        rounded(canvas, x-14, y-8, x+14, y+8, 4, fill="", outline=color, width=2)
+        for dy in (-3, 1):
+            for dx in (-8, -4, 0, 4, 8):
+                canvas.create_oval(x+dx-1, y+dy-1, x+dx+1, y+dy+1, fill=color, outline="")
+        canvas.create_line(x-4, y+5, x+4, y+5, fill=color)
+
+
+class DeviceCard(PillButton):
+    def __init__(self, parent, item, active, invoke, palette, motion):
+        self.item = item
+        self.active = active
+        self.caption = font.Font(family="Segoe UI", size=9)
+        super().__init__(parent, item.display_name, invoke, palette, motion)
+        self.configure(width=230, height=57)
+
+    def _fill(self):
+        palette = self.palette
+        base = channels(palette.bg_hover if self.hover else palette.bg_card)
+        if self.active:
+            return hex_color(mix(base, (133, 99, 242), .31 if palette.is_dark else .20))
+        return hex_color(base)
+
+    def _draw(self):
+        self.delete("all")
+        w, h = self.winfo_width(), self.winfo_height()
+        if w < 80:
+            return
+        palette = self.palette
+        tint = _PAINT.get(self.item.role, _PAINT["pc"])
+        color = tint if palette.is_dark else hex_color(mix(channels(tint), (25, 21, 40), .46))
+        inset = 2 if self.pressed and self.motion() else 0
+        rounded(self, 1+inset, 1+inset, w-1-inset, h-1-inset, 16,
+                fill=hex_color(self.shown), outline=color if self.active or self.focused else palette.border)
+        badge_bg = hex_color(mix(channels(palette.bg_elev), channels(tint), .14))
+        rounded(self, 9+inset, 10+inset, 47-inset, h-10-inset, 12, fill=badge_bg, outline="")
+        _device_symbol(self, self.item.role, 28, h/2, color)
+        title = self.title
+        while len(title) > 1 and self.font.measure(title + "…") > w-78:
+            title = title[:-1]
+        if title != self.title:
+            title += "…"
+        self.create_text(57, 20, text=title, anchor="w", fill=palette.fg_text, font=self.font)
+        caption = "RGB · подключено" if self.item.driver_factory else "Подключено · без RGB"
+        self.create_text(57, 37, text=caption, anchor="w", fill=palette.fg_muted, font=self.caption)
+        if self.active:
+            self.create_oval(w-16, 24, w-10, 30, fill=color, outline="")
+
+
+class ChoiceButton(PillButton):
+    def __init__(self, parent, choices, selected, callback, palette, motion, width):
+        self.choices = choices
+        self.selected = selected
+        self.callback = callback
+        self.popup = None
+        super().__init__(parent, choices.get(selected, "Выбрать"), self._open, palette, motion)
+        self.configure(width=max(108, width*7))
+        self.bind("<Down>", lambda _: self._activate())
+
+    def _draw(self):
+        super()._draw()
+        w, h = self.winfo_width(), self.winfo_height()
+        if w > 30:
+            self.create_line(w-22, h/2-2, w-17, h/2+3, w-12, h/2-2,
+                             fill=self.palette.fg_muted, width=2, capstyle=tk.ROUND, joinstyle=tk.ROUND)
+
+    def _draw_title(self, w, h, offset):
+        title = self.title
+        if self.font.measure(title) > w-43:
+            while title and self.font.measure(title + "…") > w-43:
+                title = title[:-1]
+            title += "…"
+        self.create_text(14, h/2, text=title, anchor="w", fill=self.palette.fg_text, font=self.font)
+
+    def _choose(self, key):
+        self._close()
+        self.selected = key
+        self.set_primary(False, self.choices[key])
+        self.callback(key)
+
+    def _close(self, _=None):
+        if self.popup is not None:
+            popup, self.popup = self.popup, None
+            popup.destroy()
+
+    def _open(self):
+        if self.popup is not None:
+            self._close()
+            return
+        if not self.choices:
+            return
+        popup = tk.Toplevel(self)
+        self.popup = popup
+        popup.withdraw()
+        popup.overrideredirect(True)
+        popup.transient(self.winfo_toplevel())
+        popup.attributes("-topmost", True)
+        pal = self.palette
+        width = max(self.winfo_width(), 130, max(self.font.measure(v)+44 for v in self.choices.values()))
+        height = min(len(self.choices), 7)*39 + 12
+        x = min(self.winfo_rootx(), self.winfo_screenwidth()-width-12)
+        y = self.winfo_rooty()+self.winfo_height()+6
+        if y+height > self.winfo_screenheight()-34:
+            y = self.winfo_rooty()-height-5
+        canvas = tk.Canvas(popup, bg=pal.bg_card, highlightbackground=pal.border, highlightthickness=1)
+        canvas.pack(fill="both", expand=True)
+        frame = tk.Frame(canvas, bg=pal.bg_card)
+        canvas.create_window((5, 5), window=frame, anchor="nw", width=width-10)
+        canvas.configure(scrollregion=(0, 0, width, len(self.choices)*39+12))
+        buttons = []
+        for key, title in self.choices.items():
+            button = PillButton(frame, ("✓   " if key == self.selected else "")+title,
+                                lambda k=key: self._choose(k), pal, self.motion, primary=key == self.selected)
+            button.pack(fill="x", pady=(0, 3))
+            buttons.append(button)
+
+        def focus_row(index):
+            if len(buttons) > 7:
+                canvas.yview_moveto(max(0, min(index, len(buttons)-7))/len(buttons))
+            buttons[index].focus_set()
+            return "break"
+
+        def outside(event):
+            if not (x <= event.x_root < x+width and y <= event.y_root < y+height):
+                self._close()
+
+        for i, button in enumerate(buttons):
+            button.bind("<Up>", lambda _, j=i: focus_row((j-1) % len(buttons)))
+            button.bind("<Down>", lambda _, j=i: focus_row((j+1) % len(buttons)))
+        popup.bind("<Escape>", self._close)
+        popup.bind("<Button-1>", outside, add="+")
+        popup.bind("<MouseWheel>", lambda event: canvas.yview_scroll(-1 if event.delta > 0 else 1, "units"))
+        popup.geometry(f"{width}x{height}+{x}+{y}")
+        popup.deiconify()
+        popup.grab_set()
+        focus_row(list(self.choices).index(self.selected) if self.selected in self.choices else 0)
+        if self.motion():
+            def fade(step):
+                if self.popup is not popup:
+                    return
+                popup.attributes("-alpha", min(1, .64+step*.09))
+                if step < 4:
+                    popup.after(16, fade, step+1)
+            fade(0)
+
+    def destroy(self):
+        self._close()
+        super().destroy()

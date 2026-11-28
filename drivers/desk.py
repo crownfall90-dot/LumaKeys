@@ -96,15 +96,22 @@ def desk_candidate(keyboard, mouse):
     )
 
 
-def sync_all_candidate(devices):
+def sync_all_candidate(devices, shared=False):
     joined_ids = "\n".join(item.driver_id for item in devices)
     digest = sha256(joined_ids.encode()).hexdigest()[:24]
     roles = tuple(item.role for item in devices)
     return DeviceCandidate(
-        f"desk:all:{digest}",
+        "desk:shared" if shared else f"desk:all:{digest}",
         f"Все устройства ({len(devices)}) · Синхронизация",
         "Общий эффект и палитра для клавиатуры, мыши и ПК",
-        lambda devs=devices, r=roles: DeskDriver([item.driver_factory() for item in devs], roles=r),
-        connection_key=tuple(item.connection_key for item in devices),
+        lambda devs=devices, r=roles: _group_driver(devs, r),
+        connection_key=(tuple((item.driver_id, item.connection_key) for item in devices) if shared else
+                        tuple(item.connection_key for item in devices)),
         role="sync",
     )
+
+
+def _group_driver(devices, roles):
+    driver = DeskDriver([item.driver_factory() for item in devices], roles=roles)
+    driver.preview_parts = {item.driver_id: leds for item, (_, leds) in zip(devices, driver.parts)}
+    return driver

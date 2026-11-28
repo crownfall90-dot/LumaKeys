@@ -39,7 +39,7 @@ class DeviceCandidate:
     driver_id: str
     display_name: str
     detail: str
-    driver_factory: Callable[[], BaseKeyboardDriver]
+    driver_factory: Callable[[], BaseKeyboardDriver] | None
     connection_key: int | str | tuple = 0
     role: str = "keyboard"
     can_sync: bool = True
