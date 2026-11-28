@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import struct
-from threading import Lock
+from threading import Event, Lock, Thread
 import time
 
 import hid
@@ -76,8 +76,12 @@ class Ultimate2Driver(BaseKeyboardDriver):
         self.hardware_modes = list(ULTIMATE2_MODES)
         self.device = None
         self.lock = Lock()
+        self._slot = 0
         self._last_rgb = None
-        self._last_commit = 0.0
+        self._pending_pair = None
+        self._worker_wake = Event()
+        self._worker_stop = Event()
+        self._worker_thread: Thread | None = None
 
     @property
     def connected(self) -> bool:
@@ -109,6 +113,11 @@ class Ultimate2Driver(BaseKeyboardDriver):
                 if not res or not res[1] or res[1][0] != 1:
                     self.disconnect()
                     return False
+            self._slot = self._active_slot()
+            self._worker_stop.clear()
+            self._worker_wake.clear()
+            self._worker_thread = Thread(target=self._push_worker, daemon=True)
+            self._worker_thread.start()
         except OSError:
             dev.close()
             self.device = None
@@ -116,6 +125,11 @@ class Ultimate2Driver(BaseKeyboardDriver):
         return True
 
     def disconnect(self) -> None:
+        self._worker_stop.set()
+        self._worker_wake.set()
+        if self._worker_thread is not None:
+            self._worker_thread.join(timeout=0.5)
+            self._worker_thread = None
         if self.device is not None:
             try:
                 self.device.close()
@@ -123,6 +137,7 @@ class Ultimate2Driver(BaseKeyboardDriver):
                 pass
             self.device = None
         self._last_rgb = None
+        self._pending_pair = None
 
     def _active_slot(self) -> int:
         res = self._exchange(_build_packet(_CMD_READ, 0, total=_CFG_SIZE, offset=0, length=20), _CMD_READ, timeout_ms=300)
@@ -184,34 +199,49 @@ class Ultimate2Driver(BaseKeyboardDriver):
                 self.disconnect()
                 return False
 
+    def _write_ram_rings(self, left: tuple[int, int, int], right: tuple[int, int, int]) -> bool:
+        if self.device is None:
+            return False
+        if left == (0, 0, 0) and right == (0, 0, 0):
+            return self._exchange(_build_packet(_CMD_SET_THEME, 5), _CMD_SET_THEME, timeout_ms=200) is not None
+        left_px = struct.pack("<I", (left[0] << 16) | (left[1] << 8) | left[2]) * 12
+        right_px = struct.pack("<I", (right[0] << 16) | (right[1] << 8) | right[2]) * 12
+        data = struct.pack("<I", _SLOT_FLAG) + left_px + right_px
+        if not self._write_chunks(1292 + 100 * self._slot, data):
+            return False
+        return self._exchange(_build_packet(_CMD_SET_THEME, 4), _CMD_SET_THEME, timeout_ms=200) is not None
+
+    def _push_worker(self) -> None:
+        while not self._worker_stop.is_set():
+            self._worker_wake.wait(0.2)
+            self._worker_wake.clear()
+            if self._worker_stop.is_set():
+                break
+            pair = self._pending_pair
+            if pair is None or pair == self._last_rgb:
+                continue
+            with self.lock:
+                if self.device is None:
+                    continue
+                try:
+                    ok = self._write_ram_rings(pair[0], pair[1])
+                except OSError:
+                    self.device = None
+                    continue
+                if ok:
+                    self._last_rgb = pair
+
     def push_keys(self) -> bool:
-        with self.lock:
-            if self.device is None:
-                return False
-            n = max(1, len(self.keys))
-            avg = (
-                sum(k.r for k in self.keys) // n,
-                sum(k.g for k in self.keys) // n,
-                sum(k.b for k in self.keys) // n,
-            )
-            if avg == self._last_rgb:
-                return True
-            now = time.monotonic()
-            # Avoid wearing controller flash during high-FPS software animations.
-            if self._last_rgb is not None and (now - self._last_commit) < 1.5:
-                return True
-            try:
-                theme = 5 if avg == (0, 0, 0) else 4
-                ok = self._apply_theme_and_color(theme, avg)
-            except OSError:
-                self.disconnect()
-                return False
-            if ok:
-                self._last_rgb = avg
-                self._last_commit = time.monotonic()
-            return ok
+        if self.device is None:
+            return False
+        left = (self.keys[0].r, self.keys[0].g, self.keys[0].b)
+        right = (self.keys[1].r, self.keys[1].g, self.keys[1].b) if len(self.keys) > 1 else left
+        self._pending_pair = (left, right)
+        self._worker_wake.set()
+        return True
 
     def blackout(self) -> bool:
+        self._pending_pair = None
         with self.lock:
             if self.device is None:
                 return False
@@ -221,7 +251,7 @@ class Ultimate2Driver(BaseKeyboardDriver):
                 self.disconnect()
                 return False
             if ok:
-                self._last_rgb = (0, 0, 0)
+                self._last_rgb = ((0, 0, 0), (0, 0, 0))
             return ok
 
 
