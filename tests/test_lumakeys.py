@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import tempfile
+from threading import Event
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -15,7 +17,7 @@ from drivers.desk import DeskDriver
 from drivers.dualsense import build_dualshock4_report, build_dualsense_report
 from drivers.lamp_array import build_lamp_multi_packet, build_lamp_range_packet
 from drivers.laptop_backlight import rgb_to_level
-from drivers.ultimate2 import Ultimate2Driver, _build_packet, _crc16
+from drivers.ultimate2 import PID_DONGLE, Ultimate2Driver, _build_packet, _crc16, discover_ultimate2
 from drivers.viper_mini import ViperMiniDriver, _REPORT_SIZE, _report
 from effects import EffectEngine, SOFTWARE_EFFECTS
 from main import LumaKeys
@@ -24,6 +26,63 @@ from updater import parse_version
 
 
 class TestBackgroundLighting(unittest.TestCase):
+    def test_sleeping_selected_gamepad_keeps_its_preview_in_a_group(self):
+        pad = DeviceCandidate("8bitdo_u2:pad", "Gamepad", "Sleeping", None, role="gamepad", available=False)
+        layout = [KeyDef("Ring", 0, 0, 0)]
+        app = SimpleNamespace(
+            _focused_device=lambda: pad, sync_enabled=True,
+            kb=SimpleNamespace(preview_parts={"keyboard": [KeyDef("A", 1, 0, 0)]}),
+            offline_preview={"gamepad": layout}, demo_keys=[],
+        )
+        self.assertEqual(LumaKeys.preview_content(app), ("gamepad", layout, True))
+
+    def test_dock_is_listed_even_when_gamepad_sleeps(self):
+        usb = SimpleNamespace(path="dock", out_len=64)
+        with patch("drivers.ultimate2.enumerate_hid_devices",
+                   side_effect=lambda **filters: [usb] if filters["pid"] == PID_DONGLE else []), \
+             patch("drivers.ultimate2._dongle_pad_awake", return_value=False):
+            pad, receiver = discover_ultimate2()
+        self.assertFalse(pad.available)
+        self.assertEqual(receiver.role, "receiver")
+        self.assertTrue(receiver.available)
+        self.assertFalse(receiver.can_sync)
+        self.assertIsNone(receiver.driver_factory)
+
+    def test_static_effect_sleeps_and_applies_color_changes(self):
+        driver = _DummyDriver("Keyboard", [KeyDef("A", 1, 0, 0)])
+        driver.connect()
+        frames = []
+        ready = Event()
+        engine = EffectEngine(driver, on_frame=ready.set)
+        original_push = driver.push_keys
+
+        def push():
+            frames.append((driver.keys[0].r, driver.keys[0].g, driver.keys[0].b))
+            return original_push()
+
+        driver.push_keys = push
+        engine.configure(effect_id="static", color1=(10, 20, 30))
+        try:
+            self.assertTrue(engine.start())
+            self.assertTrue(ready.wait(1))
+            time.sleep(0.12)
+            self.assertEqual(frames, [(10, 20, 30)])
+            ready.clear()
+            engine.configure(color1=(11, 21, 31))
+            self.assertTrue(ready.wait(1))
+            self.assertEqual(frames[-1], (11, 21, 31))
+        finally:
+            engine.stop()
+
+    def test_screen_capture_reuses_sample_for_adjacent_frames(self):
+        driver = _DummyDriver("Keyboard", [KeyDef("A", 1, 0, 0)])
+        engine = EffectEngine(driver)
+        with patch("effects._ScreenSampler") as sampler:
+            sampler.return_value.sample.return_value = [(0, 0, 0)] * (19 * 6)
+            for elapsed in (0, 0.032, 0.064, 0.096, 0.128):
+                engine._render_frame("ambilight", elapsed, 0.032, 1.0, 1.0, (10, 20, 30), (0, 0, 0))
+            self.assertEqual(sampler.return_value.sample.call_count, 2)
+
     def test_closing_window_flushes_and_leaves_effect_running(self):
         for visible in (False, True):
             with self.subTest(tray_visible=visible):
@@ -31,7 +90,7 @@ class TestBackgroundLighting(unittest.TestCase):
                     apply_job="apply", save_job="save", saving_error=False,
                     config_data={"minimize_to_tray": visible}, after_cancel=Mock(),
                     _apply_lights=Mock(), _persist_light=Mock(), withdraw=Mock(),
-                    engine=Mock(), tray=Mock(),
+                    engine=Mock(), tray=Mock(), _release_ui=Mock(),
                 )
                 app._flush_light_changes = lambda apply: LumaKeys._flush_light_changes(app, apply)
                 LumaKeys._close_window(app)
@@ -40,6 +99,7 @@ class TestBackgroundLighting(unittest.TestCase):
                 app._apply_lights.assert_called_once()
                 app._persist_light.assert_called_once()
                 app.withdraw.assert_called_once()
+                app._release_ui.assert_called_once()
                 app.tray.set_visible.assert_called_once_with(visible)
                 app.engine.stop.assert_not_called()
                 app.tray.stop.assert_not_called()

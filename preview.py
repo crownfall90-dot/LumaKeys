@@ -79,14 +79,27 @@ class KeyboardPreview(tk.Canvas):
         self.bind("<B1-Motion>", self._paint)
         self.bind("<Button-3>", self._paint)
         self.bind("<B3-Motion>", self._paint)
-        self.tick_job = self.after(28, self._tick)
+        self.tick_job = None
+        self.bind("<Map>", self._resume)
+        self.bind("<Unmap>", self._pause)
 
     def destroy(self):
-        self.after_cancel(self.tick_job)
+        self._pause()
         super().destroy()
+
+    def _resume(self, _=None):
+        if self.tick_job is None:
+            self.tick_job = self.after(10, self._tick)
+
+    def _pause(self, _=None):
+        if self.tick_job is not None:
+            self.after_cancel(self.tick_job)
+            self.tick_job = None
 
     def _paint(self, event):
         if self.app.light.get("kind") != "perkey" or not self.app.kb or not self.app.kb.supports_per_key:
+            return
+        if self.app.preview_content()[2]:
             return
         black = event.num == 3 or bool(event.state & 0x0400)
         for key, box, *_ in self.parts:
@@ -320,15 +333,16 @@ class KeyboardPreview(tk.Canvas):
             self.parts.append((key, box, led, mark))
 
     def _tick(self):
+        self.tick_job = None
+        if not self.winfo_ismapped():
+            return
         try:
-            if not self.winfo_ismapped():
-                return
             app = self.app
             w, h = self.winfo_width(), self.winfo_height()
             if w < 100 or h < 100:
                 return
-            role, keys = app.preview_content()
-            geometry = (w, h, id(keys), app.palette.id, app.light["kind"], app.preview_detail(), role)
+            role, keys, inactive = app.preview_content()
+            geometry = (w, h, id(keys), app.palette.id, app.light["kind"], app.preview_detail(), role, inactive)
             if geometry != self.geometry_key:
                 self.geometry_key = geometry
                 self._draw(w, h, keys, app.palette, role)
@@ -339,7 +353,7 @@ class KeyboardPreview(tk.Canvas):
             edge = channels(app.palette.border)
             dark = app.palette.is_dark
             for key, _, rect, mark in self.parts:
-                target = self._color(key, now)
+                target = (0, 0, 0) if inactive else self._color(key, now)
                 shown = mix(self.colors.get(rect, target), target, 0.32) if app.motion else target
                 self.colors[rect] = shown
                 strength = max(shown) / 255
@@ -354,7 +368,7 @@ class KeyboardPreview(tk.Canvas):
         finally:
             static = (self.app.light["disabled"] or self.app.light["kind"] == "perkey" or
                       (self.app.light["kind"] == "software" and self.app.light["effect"] == "static"))
-            delay = 100 if (static or not self.app.motion) else 36
+            delay = 125 if (static or not self.app.motion or not self.parts) else 50
             self.tick_job = self.after(delay, self._tick)
 
     def _color(self, key, now):

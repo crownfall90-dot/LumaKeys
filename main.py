@@ -14,8 +14,9 @@ import webbrowser
 from autostart import is_autostart_enabled, set_autostart
 from boot_restore import desktop_control, restore_before_sign_in
 from color_picker import ColorPickerDialog
-from controls import ChoiceButton, DeviceCard, EffectTile, PillButton, Slider
+from controls import ChoiceButton, DeviceCard, EffectTile, PillButton, Slider, ThemeTile
 from drivers import discover_visible_devices
+from drivers.base import DeviceCandidate, KeyDef
 from drivers.dark_project_kd87a import build_kd87a_keymap
 from effects import EffectEngine, SOFTWARE_EFFECTS
 from preview import KeyboardPreview, hex_color
@@ -49,12 +50,22 @@ class LumaKeys(tk.Tk):
         self.candidate = None
         self.candidates = []
         self.focus_id = self.config_data.get("focused_device")
+        focus_info = self.config_data.get("focused_device_info") or {}
+        self.remembered_focus = (DeviceCandidate(self.focus_id, focus_info["name"], "Ожидание подключения",
+                                                None, role=focus_info["role"], can_sync=False, available=False)
+                                 if self.focus_id and {"name", "role"} <= focus_info.keys() else None)
         self.sync_enabled = self.config_data.get("sync_enabled")
         self.sidebar_signature = None
         self.kb = self.engine = None
         self.mouse = None
         self.mouse_dpi = None
         self.demo_keys = build_kd87a_keymap()
+        self.offline_preview = {
+            "keyboard": self.demo_keys,
+            "mouse": [KeyDef("Подсветка", 0, 0, 0)],
+            "gamepad": [KeyDef("Левый стик", 0, 0, 0), KeyDef("Правый стик", 1, 1, 1)],
+            "pc": [KeyDef("Подсветка", 0, 0, 0)],
+        }
         self.light = DEFAULT_LIGHT.copy()
         self.brush = (162, 136, 255)
         self.page = "lighting"
@@ -70,7 +81,12 @@ class LumaKeys(tk.Tk):
         self.available_update = None
         self.updating = False
         self.backdrop_theme = None
+        self.ui_ready = False
+        self.background = minimized
+        self.update_checked = False
+        self.open_requested = None
         self.scan_active = False
+        self.scan_again = False
         self.scan_manual = False
         self.scan_timer = None
         self.applied = False
@@ -90,14 +106,15 @@ class LumaKeys(tk.Tk):
             ("Закрыть интерфейс", lambda: self.messages.put("background")),
             ("Завершить фоновые эффекты", lambda: self.messages.put("quit")),
         ], on_power=self.power_requests.notify,
-            show_icon=not minimized or self.config_data.get("minimize_to_tray", True))
+            show_icon=not minimized or self.config_data.get("minimize_to_tray", True),
+            on_device_change=lambda: self.messages.put("device_change"))
         self.tray.start()
         self.protocol("WM_DELETE_WINDOW", self._close_window)
-        self._build()
+        self.bind("<Map>", self._window_visibility)
+        self.bind("<Unmap>", self._window_visibility)
         if not minimized:
-            self.deiconify()
+            self._show()
         self.after(0, self._scan)
-        self.after(1500, self._check_updates_bg)
         self.after(80, self._poll)
 
     def _label(self, parent, text, size=10, muted=False, weight="normal"):
@@ -113,6 +130,7 @@ class LumaKeys(tk.Tk):
         return ChoiceButton(parent, choices, selected, callback, self.palette, lambda: self.motion, width)
 
     def _build(self, animate=False):
+        self.ui_ready = True
         if self.page_motion:
             self.after_cancel(self.page_motion)
             self.page_motion = None
@@ -148,6 +166,8 @@ class LumaKeys(tk.Tk):
             apply_window_backdrop(self, pal.is_dark, pal.use_glass)
 
     def _page(self, animate=False):
+        if not self.ui_ready:
+            return
         if self.page_motion:
             self.after_cancel(self.page_motion)
             self.page_motion = None
@@ -203,6 +223,8 @@ class LumaKeys(tk.Tk):
         self.device_rail.bind("<MouseWheel>", self._scroll_devices)
         self.scan_button = self._button(sidebar, "⌕  Найти устройства", lambda: self._scan(manual=True))
         self.scan_button.pack(side="bottom", fill="x", pady=(11, 0))
+        if self.sync_enabled and self.focus_id:
+            self._button(sidebar, "Общий обзор", self._show_overview).pack(side="bottom", fill="x", pady=(7, 0))
         self.sidebar_signature = None
         self._update_devices()
 
@@ -233,22 +255,33 @@ class LumaKeys(tk.Tk):
             "pc": "Подсветка ПК и вентиляторов",
             "gamepad": "Подсветка геймпада",
         }.get(self.device_role, "Подсветка")
+        focused = self._focused_device()
+        if focused:
+            heading = {"mouse": "Подсветка мыши", "gamepad": "Подсветка геймпада",
+                       "pc": "Подсветка ПК", "keyboard": "Подсветка клавиатуры"}.get(focused.role, heading)
         title = tk.Frame(line, bg=line.cget("bg"))
         title.pack(side="left", fill="x", expand=True)
-        focused = self._focused_device()
-        if focused and not focused.driver_factory:
+        if focused and focused.available and not focused.driver_factory:
             self._label(title, focused.display_name, 24, weight="bold").pack(fill="x")
             self._label(title, "Устройство подключено", 10, muted=True).pack(fill="x", pady=(2, 0))
             card = tk.Frame(panel, bg=self.palette.bg_card, padx=24, pady=24)
             card.pack(fill="both", expand=True)
+            if focused.role == "receiver":
+                self._label(card, "USB-приёмник 8BitDo", 17, weight="bold").pack(fill="x")
+                self._label(card, "Док-станция заряжает контроллер. Windows видит USB-приёмник 2.4G.",
+                            10, muted=True).pack(fill="x", pady=(8, 4))
+                self._label(card, "Включите контроллер и выберите карточку «8BitDo Ultimate 2» для настройки RGB.",
+                            10, muted=True).pack(fill="x")
+                return
             self._label(card, "Подсветка недоступна", 17, weight="bold").pack(fill="x")
             self._label(card, "Для устройства нужен совместимый драйвер RGB.", 10, muted=True).pack(fill="x", pady=(8, 15))
             self._button(card, "Совместимость OpenRGB ↗", lambda: webbrowser.open("https://openrgb.org/devices.html")).pack(anchor="w")
             return
         self._label(title, heading, 26, weight="bold").pack(fill="x")
-        device = self._focused_device() if self.sync_enabled else self.candidate
+        device = focused or self.candidate
         if device and device.role not in {"desk", "sync"}:
-            self._label(title, device.display_name, 10, muted=True).pack(fill="x", pady=(1, 0))
+            caption = device.display_name + (" · Ожидание подключения" if not device.available else "")
+            self._label(title, caption, 10, muted=True).pack(fill="x", pady=(1, 0))
         elif self.sync_enabled:
             self._label(title, "Общий профиль · устройства в списке слева", 10, muted=True).pack(fill="x", pady=(1, 0))
         self.power_button = self._button(
@@ -401,7 +434,11 @@ class LumaKeys(tk.Tk):
             self._label(labels, description, 9, muted=True).pack(fill="x", pady=(2, 0))
             return row
         row = setting("Тема", "Оформление приложения")
-        self._combo(row, {key: theme.name for key, theme in THEMES.items()}, pal.id, self._theme, 20).pack(side="right")
+        previews = tk.Frame(row, bg=pal.bg_card)
+        previews.pack(side="right")
+        for key, theme in THEMES.items():
+            ThemeTile(previews, theme, key == pal.id, lambda choice=key: self._theme(choice),
+                      pal, lambda: self.motion).pack(side="left", padx=(4, 0))
         toggles = [
             ("Анимации", "Переходы и движение в предпросмотре", self.motion, self._motion),
             ("Запуск с Windows", "Восстанавливает сохранённую подсветку", self.autostart_on, self._autostart),
@@ -435,6 +472,8 @@ class LumaKeys(tk.Tk):
             self._page()
 
     def _theme(self, value):
+        if self.palette.id == value:
+            return
         self.palette = THEMES[value]
         self.config_data["theme"] = value
         self._save()
@@ -679,6 +718,8 @@ class LumaKeys(tk.Tk):
         self.power_requests.dispatch(self._system_power)
         if self.closing:
             return
+        if self.open_requested and self.open_requested():
+            self._show()
         try:
             while True:
                 message = self.messages.get_nowait()
@@ -691,6 +732,8 @@ class LumaKeys(tk.Tk):
                     return
                 elif message == "background":
                     self._close_window()
+                elif message == "device_change":
+                    self._device_changed()
                 elif isinstance(message, tuple) and message[0] == "update_found":
                     self._on_update_found(message[1], message[2])
                 elif isinstance(message, tuple) and message[0] == "update_progress":
@@ -704,7 +747,17 @@ class LumaKeys(tk.Tk):
                     self._found(message[1])
         except Empty:
             pass
-        self.after(80, self._poll)
+        self.after(200 if self.background else 60, self._poll)
+
+    def _device_changed(self):
+        if self.power_paused:
+            return
+        if self.scan_active:
+            self.scan_again = True
+            return
+        if self.scan_timer:
+            self.after_cancel(self.scan_timer)
+        self.scan_timer = self.after(330, self._scan)
 
     def _check_updates_bg(self, manual=False):
         def worker():
@@ -719,7 +772,8 @@ class LumaKeys(tk.Tk):
     def _on_update_found(self, info, manual):
         if info is not None:
             self.available_update = info
-            self._build(animate=False)
+            if self.ui_ready:
+                self._build(animate=False)
         elif manual:
             messagebox.showinfo(APP_NAME, f"У вас установлена актуальная версия v{APP_VERSION}.", parent=self)
 
@@ -759,14 +813,28 @@ class LumaKeys(tk.Tk):
         messagebox.showerror(APP_NAME, f"Не удалось загрузить обновление:\n{message}", parent=self)
 
     def _focused_device(self):
-        return next((item for item in self.candidates if item.driver_id == self.focus_id), None)
+        return next((item for item in self.candidates if item.driver_id == self.focus_id), self.remembered_focus)
+
+    def _remember_focus(self, item):
+        self.focus_id = item.driver_id if item else None
+        self.config_data["focused_device"] = self.focus_id
+        if item is None:
+            self.remembered_focus = None
+            self.config_data.pop("focused_device_info", None)
+            return
+        self.config_data["focused_device_info"] = {"name": item.display_name, "role": item.role}
+        self.remembered_focus = DeviceCandidate(item.driver_id, item.display_name, "Ожидание подключения",
+                                                None, role=item.role, can_sync=False, available=False)
 
     def _found(self, candidates):
         self.scan_active = self.scan_manual = False
         if self.scan_timer:
             self.after_cancel(self.scan_timer)
         healthy = bool(self.kb and self.kb.connected and self.applied)
-        self.scan_timer = self.after(8000 if healthy else 3000, self._scan)
+        slow = 15000 if any(not item.available for item in self.candidates) else 30000
+        interval = (slow if healthy else 8000) if self.background else (8000 if healthy else 3000)
+        self.scan_timer = self.after(330 if self.scan_again else interval, self._scan)
+        self.scan_again = False
         if self.power_paused:
             return
         if candidates is None:
@@ -775,6 +843,9 @@ class LumaKeys(tk.Tk):
             return
         self.candidates = candidates
         known = {item.driver_id: item for item in candidates}
+        if self.remembered_focus is None and self.focus_id in known:
+            self._remember_focus(known[self.focus_id])
+            self._save()
         saved_id = self.config_data.get("selected")
         shared = known.get(SHARED_ID)
         if self.sync_enabled is None and self._individual_devices():
@@ -787,7 +858,7 @@ class LumaKeys(tk.Tk):
         next_device = shared if self.sync_enabled else known.get(saved_id)
         if not next_device and not saved_id:
             next_device = next((item for item in self._individual_devices() if item.driver_factory), None)
-        if next_device and next_device.driver_factory:
+        if next_device and next_device.available and next_device.driver_factory:
             if (self.candidate is None or self.candidate.driver_id != next_device.driver_id or
                     self.candidate.connection_key != next_device.connection_key or not self.kb.connected or
                     (self.light["kind"] == "software" and not self.light["disabled"] and not self.engine.running)):
@@ -800,13 +871,17 @@ class LumaKeys(tk.Tk):
         self._status()
 
     def _individual_devices(self):
-        return [item for item in self.candidates if item.role not in {"desk", "sync"}]
+        devices = [item for item in self.candidates if item.role not in {"desk", "sync"}]
+        if self.remembered_focus and all(item.driver_id != self.focus_id for item in devices):
+            devices.append(self.remembered_focus)
+        return devices
 
     def _update_devices(self):
-        if self.page != "lighting" or not hasattr(self, "device_list") or not self.device_list.winfo_exists():
+        if not self.ui_ready or self.page != "lighting" or not hasattr(self, "device_list") or not self.device_list.winfo_exists():
             return
         physical = self._individual_devices()
-        self.device_count.configure(text=str(len(physical)) if physical else "")
+        connected = sum(item.available for item in physical)
+        self.device_count.configure(text=str(connected) if physical else "")
         self.scan_button.set_busy(self.scan_active and (self.scan_manual or not physical))
         focused = self._focused_device() or (self.candidate if not self.sync_enabled else None)
         selected = focused.driver_id if focused else None
@@ -837,18 +912,18 @@ class LumaKeys(tk.Tk):
         self.device_rail.yview_moveto(position if physical else 0)
 
     def _pick_device(self, item):
-        if item.driver_factory is None and not self.sync_enabled:
-            if hasattr(self, "status") and self.status.winfo_exists():
-                self.status.configure(text=f"●  {item.display_name}: {item.detail}", fg=self.palette.text_muted)
-            return
-        self.focus_id = None if self.sync_enabled and self.focus_id == item.driver_id else item.driver_id
-        self.config_data["focused_device"] = self.focus_id
+        self._remember_focus(item)
         if not self.sync_enabled and item.driver_factory:
             self._attach(item)
         else:
             self._page()
         self._save()
         self._update_devices()
+
+    def _show_overview(self):
+        self._remember_focus(None)
+        self._save()
+        self._page(animate=True)
 
     def _set_sync(self, enabled):
         shared = next((item for item in self.candidates if item.driver_id == SHARED_ID), None)
@@ -860,7 +935,7 @@ class LumaKeys(tk.Tk):
         if enabled:
             if previous and previous.role not in {"desk", "sync"}:
                 self.config_data["individual_device"] = previous.driver_id
-            self.focus_id = None
+            self._remember_focus(None)
             target = shared
         else:
             physical = [item for item in self._individual_devices() if item.driver_factory]
@@ -869,8 +944,7 @@ class LumaKeys(tk.Tk):
                       next((item for item in physical if item.driver_id == remembered), None))
             if target is None:
                 target = next(iter(physical), None)
-            self.focus_id = target.driver_id if target else None
-        self.config_data["focused_device"] = self.focus_id
+            self._remember_focus(target)
         if target is not None:
             self._attach(target)
         else:
@@ -894,6 +968,7 @@ class LumaKeys(tk.Tk):
         pointer = self.kb if candidate.role == "mouse" else getattr(self.kb, "mouse", None)
         self.mouse = pointer if hasattr(pointer, "get_dpi") else None
         self.engine = EffectEngine(self.kb)
+        self.engine.set_background(self.background)
         self.applied = self.manual_mode = False
         saved = self.devices.get(candidate.driver_id)
         self.light = {**DEFAULT_LIGHT, "keys": {}, **(saved or {})}
@@ -914,7 +989,8 @@ class LumaKeys(tk.Tk):
         self.config_data["selected"] = candidate.driver_id
         if saved is None or changed_device:
             self._persist_light()
-        self.kb.connect()
+        if candidate.available:
+            self.kb.connect()
         self.mouse_dpi = self.mouse.get_dpi() if self.mouse else None
         self._apply_lights(reenter=True)
         if self.page == "lighting" or self.mouse:
@@ -937,6 +1013,8 @@ class LumaKeys(tk.Tk):
 
     def preview_detail(self):
         focused = self._focused_device()
+        if focused and not focused.available:
+            return "Ожидание подключения"
         if self.sync_enabled and focused:
             return focused.display_name
         if self.kb and self.kb.driver_name == "OpenRGB SDK":
@@ -945,18 +1023,23 @@ class LumaKeys(tk.Tk):
 
     def preview_content(self):
         focused = self._focused_device()
-        if self.sync_enabled and focused and self.kb:
-            keys = getattr(self.kb, "preview_parts", {}).get(focused.driver_id)
-            if keys is not None:
-                return focused.role, keys
-        return self.device_role, self.kb.keys if self.kb else self.demo_keys
+        if focused:
+            if focused.available and self.kb:
+                if self.sync_enabled:
+                    keys = getattr(self.kb, "preview_parts", {}).get(focused.driver_id)
+                else:
+                    keys = self.kb.keys if self.candidate.driver_id == focused.driver_id and self.kb.connected else None
+                if keys is not None:
+                    return focused.role, keys, False
+            return focused.role, self.offline_preview.get(focused.role, self.demo_keys), True
+        return self.device_role, self.kb.keys if self.kb else self.demo_keys, False
 
     @property
     def device_role(self):
         return self.candidate.role if self.candidate else "keyboard"
 
     def _status(self):
-        if not hasattr(self, "footer"):
+        if not self.ui_ready or not hasattr(self, "footer"):
             return
         if self.saving_error:
             label = "Параметры не удалось сохранить"
@@ -979,11 +1062,39 @@ class LumaKeys(tk.Tk):
         self._status()
 
     def _show(self):
+        if not self.ui_ready:
+            self._build()
+        if not self.update_checked:
+            self.update_checked = True
+            self.after(1500, self._check_updates_bg)
         self.tray.set_visible(True)
         self.deiconify()
         self.lift()
         self.attributes("-topmost", True)
         self.after(60, lambda: self.attributes("-topmost", False) if self.winfo_exists() else None)
+
+    def _window_visibility(self, event):
+        if event.widget != self:
+            return
+        self.background = self.state() != "normal"
+        if self.engine:
+            self.engine.set_background(self.background)
+
+    def _release_ui(self):
+        if not self.ui_ready:
+            return
+        self.ui_ready = False
+        if self.page_motion:
+            self.after_cancel(self.page_motion)
+            self.page_motion = None
+        for child in self.winfo_children():
+            child.destroy()
+        self.effect_tiles.clear()
+        self.color_buttons.clear()
+        self.stage = self.body = self.footer = self.preview = None
+        self.device_list = self.device_rail = self.device_count = None
+        self.sync_caption = self.sync_switch = self.scan_button = None
+        self.power_button = self.rainbow_button = self.update_button = None
 
     def _system_power(self, event):
         if event == "close_app":
@@ -1007,6 +1118,7 @@ class LumaKeys(tk.Tk):
     def _close_window(self):
         self._flush_light_changes(apply=True)
         self.withdraw()
+        self._release_ui()
         self.tray.set_visible(self.config_data.get("minimize_to_tray", True))
 
     def _flush_light_changes(self, apply=False):
@@ -1058,12 +1170,8 @@ def main():
     try:
         with desktop_control(CONFIG_PATH):
             app = LumaKeys(minimized)
-            def open_existing():
-                if kernel.WaitForSingleObject(handle, 0) == 0:
-                    app._show()
-                app.after(150, open_existing)
             if handle:
-                open_existing()
+                app.open_requested = lambda: kernel.WaitForSingleObject(handle, 0) == 0
             app.mainloop()
     finally:
         if handle:

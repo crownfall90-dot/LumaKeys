@@ -180,6 +180,7 @@ class EffectEngine:
         self._wake_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
+        self._background = False
 
         self.effect_id: str = "rainbow_wave"
         self.speed: float = 1.0
@@ -189,7 +190,9 @@ class EffectEngine:
 
         self._rain_drops: Dict[int, float] = {}
         self._ripples: List[Tuple[float, float, float]] = []
-        self._sampler = _ScreenSampler()
+        self._sampler = None
+        self._screen_pixels = None
+        self._screen_sample_at = -math.inf
         self._fire_heat: List[List[float]] = [[0.0] * 19 for _ in range(7)]
         self._init_key_buffers()
 
@@ -216,6 +219,13 @@ class EffectEngine:
     @property
     def running(self) -> bool:
         return self._thread is not None and self._thread.is_alive()
+
+    def set_background(self, background: bool) -> None:
+        with self._lock:
+            if self._background == background:
+                return
+            self._background = background
+        self._wake_event.set()
 
     def configure(
         self,
@@ -261,33 +271,44 @@ class EffectEngine:
     def _loop(self) -> None:
         t0 = time.monotonic()
         last_t = t0
-        while not self._stop_event.is_set():
+        previous_effect = None
+        previous_frame = None
+        while True:
+            self._wake_event.clear()
+            if self._stop_event.is_set() or not self.kb.connected:
+                break
             now = time.monotonic()
             dt = min(0.1, now - last_t)
             last_t = now
             elapsed = now - t0
 
-            if self.kb.connected:
-                with self._lock:
-                    eff = self.effect_id
-                    spd = self.speed
-                    br = self.brightness
-                    c1 = self.color1
-                    c2 = self.color2
-
+            with self._lock:
+                eff, spd, br = self.effect_id, self.speed, self.brightness
+                c1, c2, background = self.color1, self.color2, self._background
+            if eff != previous_effect:
+                self._screen_sample_at = -math.inf
+                self._screen_pixels = None
+                previous_effect = eff
+            if br == 0:
+                self.kb.fill_all(0, 0, 0)
+            else:
                 self._render_frame(eff, elapsed, dt, spd, br, c1, c2)
+            frame = bytes(channel for key in self.kb.keys for channel in (key.r, key.g, key.b))
+            if frame != previous_frame:
                 if not self.kb.push_keys():
                     break
+                previous_frame = frame
                 if self.on_frame:
                     try:
                         self.on_frame()
                     except Exception:
                         pass
 
+            if eff == "static" or br == 0:
+                self._wake_event.wait()
             else:
-                break
-            self._wake_event.wait(0.032)
-            self._wake_event.clear()
+                period = 1 / 18 if background and eff != "reactive_ripple" else 0.032
+                self._wake_event.wait(period)
 
     def _render_frame(
         self,
@@ -425,7 +446,12 @@ class EffectEngine:
                 k.set_rgb(*_scale_rgb((r, g, b), br))
 
         elif eff == "ambilight":
-            pixels = self._sampler.sample()
+            if self._sampler is None:
+                self._sampler = _ScreenSampler()
+            if elapsed - self._screen_sample_at >= 1 / 8:
+                self._screen_pixels = self._sampler.sample()
+                self._screen_sample_at = elapsed
+            pixels = self._screen_pixels
             if pixels is not None:
                 alpha = min(1.0, dt * 8.0 * spd)
                 for i, k in enumerate(keys):

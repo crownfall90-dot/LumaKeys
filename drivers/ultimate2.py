@@ -246,7 +246,7 @@ class Ultimate2Driver(BaseKeyboardDriver):
 
     def _push_worker(self) -> None:
         while not self._worker_stop.is_set():
-            self._worker_wake.wait(0.2)
+            self._worker_wake.wait()
             self._worker_wake.clear()
             if self._worker_stop.is_set():
                 break
@@ -335,4 +335,14 @@ def discover_ultimate2():
                 can_sync=awake,
                 available=awake,
             ))
+            if pid == PID_DONGLE:
+                found.append(DeviceCandidate(
+                    f"8bitdo_receiver:{item.path}",
+                    "8BitDo · USB-приёмник",
+                    "USB · док-станция / адаптер 2.4G",
+                    None,
+                    connection_key=item.path,
+                    role="receiver",
+                    can_sync=False,
+                ))
     return found

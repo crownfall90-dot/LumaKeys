@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 import msvcrt
 from pathlib import Path
+from threading import Event
 import time
 
 from drivers import discover_devices, discover_usb_keyboards
@@ -84,12 +85,15 @@ def restore_before_sign_in(config_path: Path):
         if not boot:
             return
         power = PowerRequests()
-        window = TrayIcon("LumaKeys", None, lambda: None, [], on_power=power.notify, show_icon=False)
+        changed = Event()
+        window = TrayIcon("LumaKeys", None, lambda: None, [], on_power=power.notify, show_icon=False,
+                          on_device_change=changed.set)
         window.start()
         driver = engine = None
         connection_key = None
         paused = stopped = animated = False
         next_scan = 0.0
+        initial_deadline = time.monotonic() + 8
 
         def release():
             nonlocal driver, engine
@@ -116,10 +120,14 @@ def restore_before_sign_in(config_path: Path):
             while not stopped and not _gui_running(folder):
                 power.dispatch(on_power)
                 now = time.monotonic()
+                if changed.is_set():
+                    changed.clear()
+                    next_scan = min(next_scan, now + .25)
                 if driver and (not driver.connected or (animated and not engine.running)):
                     release()
                 if not paused and now >= next_scan:
-                    next_scan = now + (.35 if driver is None else 1.5)
+                    retry = .35 if now < initial_deadline else 2
+                    next_scan = now + (retry if driver is None else 15)
                     candidate = next((item for item in discover() if item.driver_id == selected), None)
                     if candidate is None:
                         release()
@@ -130,11 +138,12 @@ def restore_before_sign_in(config_path: Path):
                             connection_key = candidate.connection_key
                             driver = candidate.driver_factory()
                             engine = EffectEngine(driver)
+                            engine.set_background(True)
                             if driver.connect() and not _gui_running(folder) and _apply(driver, engine, light):
                                 animated = engine.running
                             else:
                                 release()
-                time.sleep(.08)
+                time.sleep(.15)
         finally:
             release()
             window.stop()

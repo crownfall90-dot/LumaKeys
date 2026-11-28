@@ -25,6 +25,8 @@ WM_CLOSE = 0x0010
 WM_QUERYENDSESSION = 0x0011
 WM_ENDSESSION = 0x0016
 WM_POWERBROADCAST = 0x0218
+WM_DEVICECHANGE = 0x0219
+DBT_DEVNODES_CHANGED = 0x0007
 ENDSESSION_CLOSEAPP = 0x1
 ENDSESSION_LOGOFF = 0x80000000
 PBT_APMSUSPEND = 0x4
@@ -155,6 +157,7 @@ class TrayIcon:
         menu_items: List[Tuple[str, Optional[Callable[[], None]]]],
         on_power: Optional[Callable[[str], None]] = None,
         show_icon: bool = True,
+        on_device_change: Optional[Callable[[], None]] = None,
     ) -> None:
         self.tooltip = tooltip[:127]
         self.icon_path = icon_path
@@ -162,6 +165,7 @@ class TrayIcon:
         self.menu_items = menu_items
         self.on_power = on_power
         self.show_icon = show_icon
+        self.on_device_change = on_device_change
         self._hwnd: Optional[int] = None
         self._thread: Optional[threading.Thread] = None
         self._wndproc_ref: Optional[WNDPROC] = None
@@ -188,6 +192,10 @@ class TrayIcon:
         class_name = f"LumaKeysTray_{id(self)}"
 
         def wnd_proc(hwnd: int, msg: int, wparam: int, lparam: int) -> int:
+            if msg == WM_DEVICECHANGE and wparam == DBT_DEVNODES_CHANGED:
+                if self.on_device_change:
+                    self.on_device_change()
+                return 1
             if self.on_power is not None:
                 if msg == WM_QUERYENDSESSION:
                     return 1

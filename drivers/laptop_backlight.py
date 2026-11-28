@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import subprocess
+from functools import lru_cache
 from threading import Event, Thread
+import time
 
 from drivers.base import BaseKeyboardDriver, DeviceCandidate, KeyDef
 
@@ -31,6 +33,7 @@ def _run_ps(script: str, timeout: float = 1.5) -> str:
         return ""
 
 
+@lru_cache(maxsize=1)
 def _detect_laptop_backend() -> tuple[str, int] | None:
     """Detect supported laptop keyboard backlight WMI interface."""
     probe = (
@@ -109,16 +112,18 @@ class LaptopBacklightDriver(BaseKeyboardDriver):
         self._pending_level = None
 
     def _worker(self) -> None:
+        next_write = 0.0
         while not self._stop.is_set():
-            self._wake.wait(0.25)
+            self._wake.wait()
             self._wake.clear()
-            if self._stop.is_set():
+            if self._stop.wait(max(0.0, next_write - time.monotonic())):
                 break
             lvl = self._pending_level
             if lvl is None or lvl == self._last_level:
                 continue
             if _apply_wmi_level(self.vendor, lvl):
                 self._last_level = lvl
+            next_write = time.monotonic() + 0.33
 
     def push_keys(self) -> bool:
         if not self._connected or not self.keys:
@@ -126,8 +131,10 @@ class LaptopBacklightDriver(BaseKeyboardDriver):
         avg_r = sum(k.r for k in self.keys) / len(self.keys)
         avg_g = sum(k.g for k in self.keys) / len(self.keys)
         avg_b = sum(k.b for k in self.keys) / len(self.keys)
-        self._pending_level = rgb_to_level(int(avg_r), int(avg_g), int(avg_b), self.max_level)
-        self._wake.set()
+        level = rgb_to_level(int(avg_r), int(avg_g), int(avg_b), self.max_level)
+        if level != self._pending_level:
+            self._pending_level = level
+            self._wake.set()
         return True
 
 

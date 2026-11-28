@@ -225,6 +225,21 @@ class EffectTile(PillButton):
                          font=self.font)
 
 
+class ThemeTile(PillButton):
+    def __init__(self, parent, theme, active, invoke, palette, motion):
+        self.theme = theme
+        super().__init__(parent, theme.name, invoke, palette, motion, primary=active)
+        self.font.configure(size=9)
+        self.configure(width=118, height=57)
+
+    def _draw_title(self, w, h, offset):
+        for i, color in enumerate((self.theme.bg_main, self.theme.bg_elev, self.theme.fg_text)):
+            x = w/2 - 20 + i*15
+            self.create_oval(x, 9, x+11, 20, fill=color, outline=self.theme.border)
+        self.create_text(w/2, h-17, text=self.title,
+                         fill="#201739" if self.primary else self.palette.fg_text, font=self.font)
+
+
 _PAINT = {"keyboard": "#ae95ff", "mouse": "#71dbec", "gamepad": "#86eac1", "pc": "#ffc087"}
 
 
@@ -242,6 +257,10 @@ def _device_symbol(canvas, role, x, y, color):
         rounded(canvas, x-8, y-12, x+8, y+12, 3, fill="", outline=color, width=2)
         canvas.create_oval(x-3, y-8, x+3, y-2, outline=color)
         canvas.create_oval(x-3, y+2, x+3, y+8, outline=color)
+    elif role == "receiver":
+        rounded(canvas, x-7, y-10, x+7, y+10, 4, fill="", outline=color, width=2)
+        canvas.create_line(x-4, y-5, x+4, y-5, fill=color, width=2)
+        canvas.create_oval(x-2, y+2, x+2, y+6, fill=color, outline="")
     else:
         rounded(canvas, x-14, y-8, x+14, y+8, 4, fill="", outline=color, width=2)
         for dy in (-3, 1):
@@ -286,7 +305,9 @@ class DeviceCard(PillButton):
             title += "…"
         self.create_text(57, 20, text=title, anchor="w", fill=palette.fg_text, font=self.font)
         if not self.item.available:
-            caption = "Адаптер · включите устройство"
+            caption = "Подключение ожидается"
+        elif self.item.role == "receiver":
+            caption = "Док-станция / USB"
         else:
             caption = "RGB · подключено" if self.item.driver_factory else "Подключено · без RGB"
         self.create_text(57, 37, text=caption, anchor="w", fill=palette.fg_muted, font=self.caption)
