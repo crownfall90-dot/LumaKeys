@@ -1,0 +1,642 @@
+"""LumaKeys desktop application."""
+from __future__ import annotations
+
+import ctypes
+from ctypes import wintypes
+from pathlib import Path
+from queue import Empty, SimpleQueue
+import sys
+from threading import Thread
+import tkinter as tk
+from tkinter import messagebox, simpledialog, ttk
+import webbrowser
+
+from autostart import is_autostart_enabled, set_autostart
+from boot_restore import desktop_control, restore_before_sign_in
+from color_picker import ColorPickerDialog
+from controls import PillButton, Slider
+from drivers import discover_keyboards
+from drivers.dark_project_kd87a import build_kd87a_keymap
+from effects import EffectEngine, SOFTWARE_EFFECTS
+from preview import KeyboardPreview, hex_color
+from settings import APP_DIR, APP_NAME, CONFIG_PATH, DEFAULT_LIGHT, RESOURCE_DIR, load_settings, read_object, rgb, save_settings
+from theme import THEMES, apply_window_backdrop
+from tray import PowerRequests, TrayIcon
+
+ICON = RESOURCE_DIR / "lumakeys.ico"
+ACCENT = "#a992ff"
+KINDS = {"software": "Эффекты приложения", "hardware": "Эффекты клавиатуры", "perkey": "Цвет по клавишам"}
+EFFECTS = dict(SOFTWARE_EFFECTS)
+
+
+class LumaKeys(tk.Tk):
+    def __init__(self, minimized=False):
+        super().__init__()
+        self.withdraw()
+        self.title(APP_NAME)
+        self.geometry("1030x675")
+        self.minsize(820, 650)
+        if ICON.is_file():
+            self.iconbitmap(str(ICON))
+        self.option_add("*Font", "{Segoe UI} 10")
+        self.config_data = load_settings()
+        self.devices = self.config_data.setdefault("devices", {})
+        self.palette = THEMES.get(self.config_data.get("theme"), THEMES["glass"])
+        self.motion = self.config_data.get("motion", True)
+        self.candidate = None
+        self.candidates = []
+        self.kb = self.engine = None
+        self.demo_keys = build_kd87a_keymap()
+        self.light = DEFAULT_LIGHT.copy()
+        self.brush = (162, 136, 255)
+        self.page = "lighting"
+        self.page_motion = None
+        self.apply_job = None
+        self.scan_active = False
+        self.scan_timer = None
+        self.applied = False
+        self.power_paused = False
+        self.saving_error = False
+        self.messages = SimpleQueue()
+        self.power_requests = PowerRequests()
+        self.autostart_on = (set_autostart(True) if "autostart" not in self.config_data else
+                             is_autostart_enabled())
+        if "autostart" not in self.config_data and self.autostart_on:
+            self.config_data["autostart"] = True
+            self._save()
+        self.tray = TrayIcon(APP_NAME, str(ICON), lambda: self.messages.put("show"), [
+            ("Открыть LumaKeys", lambda: self.messages.put("show")),
+            ("Включить / выключить подсветку", lambda: self.messages.put("power")),
+            ("Выход", lambda: self.messages.put("quit")),
+        ], on_power=self.power_requests.notify)
+        self.tray.start()
+        self.protocol("WM_DELETE_WINDOW", self._close_window)
+        self._build()
+        if not minimized:
+            self.deiconify()
+        self.after(0, self._scan)
+        self.after(80, self._poll)
+
+    def _label(self, parent, text, size=10, muted=False, weight="normal"):
+        return tk.Label(parent, text=text, bg=parent.cget("bg"),
+                        fg=self.palette.fg_muted if muted else self.palette.fg_text,
+                        font=("Segoe UI", size, weight), anchor="w", borderwidth=0)
+
+    def _button(self, parent, text, command, primary=False, tint=None):
+        return PillButton(parent, text, command, self.palette, lambda: self.motion,
+                          primary=primary, tint=tint)
+
+    def _combo(self, parent, choices, selected, callback, width=25):
+        combo = ttk.Combobox(parent, state="readonly", values=list(choices.values()), width=width,
+                             style="Luma.TCombobox")
+        if selected in choices:
+            combo.current(list(choices).index(selected))
+        combo.bind("<<ComboboxSelected>>", lambda _: callback(list(choices)[combo.current()])
+                   if combo.current() >= 0 else None)
+        return combo
+
+    def _build(self, animate=False):
+        if self.page_motion:
+            self.after_cancel(self.page_motion)
+            self.page_motion = None
+        for child in self.winfo_children():
+            child.destroy()
+        pal = self.palette
+        self.configure(bg=pal.bg_main)
+        self.option_add("*TCombobox*Listbox.background", pal.bg_elev)
+        self.option_add("*TCombobox*Listbox.foreground", pal.fg_text)
+        self.option_add("*TCombobox*Listbox.selectBackground", "#635097")
+        style = ttk.Style()
+        style.theme_use("clam")
+        style.configure("Luma.TCombobox", padding=(10, 6), foreground=pal.fg_text,
+                        fieldbackground=pal.bg_elev, background=pal.bg_elev, bordercolor=pal.border,
+                        lightcolor=pal.bg_elev, darkcolor=pal.bg_elev, arrowcolor=pal.fg_text)
+        style.map("Luma.TCombobox", fieldbackground=[("readonly", pal.bg_elev)],
+                  foreground=[("readonly", pal.fg_text)], selectbackground=[("readonly", pal.bg_elev)],
+                  selectforeground=[("readonly", pal.fg_text)])
+        top = tk.Frame(self, bg=pal.bg_main)
+        top.pack(fill="x", padx=32, pady=(20, 14))
+        logo = tk.Canvas(top, width=37, height=37, bg=pal.bg_main, highlightthickness=0)
+        logo.pack(side="left", padx=(0, 10))
+        logo.create_oval(1, 1, 36, 36, fill="#a992ff", outline="")
+        logo.create_line(11, 12, 11, 25, 24, 25, fill="#201638", width=3, capstyle=tk.ROUND, joinstyle=tk.ROUND)
+        logo.create_line(25, 10, 25, 19, fill="#201638", width=2, capstyle=tk.ROUND)
+        logo.create_line(20.5, 14.5, 29.5, 14.5, fill="#201638", width=2, capstyle=tk.ROUND)
+        self._label(top, APP_NAME, 16, weight="bold").pack(side="left")
+        nav = self._button(top, "⚙  Настройки" if self.page == "lighting" else "‹  Подсветка",
+                           self._navigate)
+        nav.pack(side="right")
+        if self.page == "lighting":
+            self.device_combo = self._combo(top, {}, None, self._pick_device, width=29)
+            self.device_combo.pack(side="right", padx=(0, 14))
+            self._update_devices()
+        self.stage = tk.Frame(self, bg=pal.bg_main)
+        self.stage.pack(fill="both", expand=True, padx=32, pady=(0, 17))
+        self.footer = self._label(self, "", 9, muted=True)
+        self.footer.pack(fill="x", padx=32, pady=(0, 12))
+        self._page(animate)
+        apply_window_backdrop(self, pal.is_dark, pal.use_glass)
+
+    def _page(self, animate=False):
+        if self.page_motion:
+            self.after_cancel(self.page_motion)
+            self.page_motion = None
+        for child in self.stage.winfo_children():
+            child.destroy()
+        self.body = tk.Frame(self.stage, bg=self.palette.bg_main)
+        self.body.place(x=0, y=0, relwidth=1, relheight=1)
+        if self.page == "lighting":
+            self._lighting_page()
+        else:
+            self._settings_page()
+        self._status()
+        if animate and self.motion:
+            body = self.body
+            def slide(step):
+                if not body.winfo_exists():
+                    return
+                offset = round(18 * (1 - step/10)**3)
+                body.place_configure(y=offset, height=-offset)
+                self.page_motion = self.after(16, slide, step+1) if step < 10 else None
+            slide(0)
+
+    def _navigate(self):
+        self.page = "settings" if self.page == "lighting" else "lighting"
+        self._build(animate=True)
+
+    def _lighting_page(self):
+        panel = self.body
+        line = tk.Frame(panel, bg=panel.cget("bg"))
+        line.pack(fill="x", pady=(0, 13))
+        self._label(line, "Подсветка", 27, weight="bold").pack(side="left")
+        power = self._button(line, "⏻  Включить" if self.light["disabled"] else "⏻  Выключить",
+                             self._toggle_lights, primary=self.light["disabled"])
+        power.pack(side="right", pady=8)
+        self.preview = KeyboardPreview(panel, self)
+        self.preview.pack(fill="both", expand=True)
+
+        pal = self.palette
+        work = tk.Frame(panel, bg=pal.bg_card, highlightbackground=pal.border, highlightthickness=1)
+        work.pack(fill="x", pady=(13, 0))
+        left = tk.Frame(work, bg=pal.bg_card)
+        left.pack(side="left", anchor="n", padx=(18, 12), pady=12)
+        right = tk.Frame(work, bg=pal.bg_card)
+        right.pack(side="left", fill="x", expand=True, anchor="n", padx=(0, 18), pady=12)
+        choices = self._supported_kinds()
+        self._label(left, "Режим", 9, muted=True).pack(fill="x", pady=(0, 4))
+        self._combo(left, {k: KINDS[k] for k in choices}, self.light["kind"], self._pick_kind, 24).pack(fill="x")
+        kind = self.light["kind"]
+        if kind == "perkey":
+            self._label(right, "Палитра клавиш", 9, muted=True).pack(fill="x", pady=(0, 4))
+            row = tk.Frame(right, bg=pal.bg_card)
+            row.pack(fill="x")
+            self._button(row, "Кисть", lambda: self._choose_color("brush")).pack(side="left", padx=(0, 6))
+            self._button(row, "Залить", lambda: self._fill(self.brush)).pack(side="left", padx=(0, 6))
+            self._button(row, "Очистить", lambda: self._fill((0, 0, 0))).pack(side="left", padx=(0, 6))
+            self._profiles_menu(row)
+        else:
+            row = tk.Frame(right, bg=pal.bg_card)
+            row.pack(fill="x")
+            effect = tk.Frame(row, bg=pal.bg_card)
+            effect.pack(side="left", fill="x", expand=True)
+            self._label(effect, "Эффект", 9, muted=True).pack(fill="x", pady=(0, 4))
+            key = "mode" if kind == "hardware" else "effect"
+            modes = self._available_effects()
+            self._combo(effect, modes, self.light[key], lambda value: self._change(key, value), 26).pack(fill="x")
+            colors = ("hw_color",) if kind == "hardware" else ("color1", "color2")
+            for number, color_key in enumerate(colors, 1):
+                swatch = self._button(row, f"Цвет {number}" if len(colors) == 2 else "Цвет",
+                                      lambda k=color_key: self._choose_color(k),
+                                      tint=hex_color(self.light[color_key]))
+                swatch.pack(side="left", anchor="s", padx=(8, 0))
+            if kind == "hardware" and self.kb.supports_rainbow_flag:
+                self._button(row, "Спектр", lambda: self._change("rainbow", not self.light["rainbow"], rebuild=True),
+                             primary=self.light["rainbow"]).pack(side="left", anchor="s", padx=(8, 0))
+            sliders = tk.Frame(right, bg=pal.bg_card)
+            sliders.pack(fill="x", pady=(7, 0))
+            if kind == "hardware":
+                self._scale(sliders, "Яркость", "hw_brightness", 1, self.kb.max_brightness, 1)
+                self._scale(sliders, "Скорость", "hw_speed", 1, self.kb.max_speed, 1)
+            else:
+                self._scale(sliders, "Яркость", "brightness", 0, 1, .01)
+                self._scale(sliders, "Скорость", "speed", .2, 3.5, .05)
+
+    def _scale(self, parent, label, key, low, high, step):
+        pal = self.palette
+        section = tk.Frame(parent, bg=pal.bg_card)
+        section.pack(side="left", fill="x", expand=True, padx=(0, 10))
+        self._label(section, label, 9, muted=True).pack(fill="x")
+        def display(value):
+            if key == "brightness":
+                return f"{value:.0%}"
+            if key == "speed":
+                return f"{value:.1f}×"
+            if key == "hw_brightness":
+                return "Выкл" if value == 1 else f"{round((value-1)/(high-1)*100)}%"
+            return str(value)
+        Slider(section, pal, low, high, step, self.light[key],
+               lambda value: self._change(key, value), display).pack(fill="x")
+
+    def _settings_page(self):
+        pal = self.palette
+        self._label(self.body, "Настройки", 27, weight="bold").pack(fill="x", pady=(0, 16))
+        card = tk.Frame(self.body, bg=pal.bg_card, highlightthickness=1, highlightbackground=pal.border)
+        card.pack(fill="x")
+
+        def setting(title, description):
+            if card.winfo_children():
+                tk.Frame(card, bg=pal.border, height=1).pack(fill="x", padx=18)
+            row = tk.Frame(card, bg=pal.bg_card)
+            row.pack(fill="x", padx=18, pady=11)
+            labels = tk.Frame(row, bg=pal.bg_card)
+            labels.pack(side="left")
+            self._label(labels, title, 11, weight="bold").pack(fill="x")
+            self._label(labels, description, 9, muted=True).pack(fill="x", pady=(2, 0))
+            return row
+        row = setting("Тема", "Оформление приложения")
+        self._combo(row, {key: theme.name for key, theme in THEMES.items()}, pal.id, self._theme, 20).pack(side="right")
+        toggles = [
+            ("Анимации", "Переходы и движение в предпросмотре", self.motion, self._motion),
+            ("Запуск с Windows", "Восстанавливает сохранённую подсветку", self.autostart_on, self._autostart),
+            ("Свернуть в трей", "Продолжает управлять подсветкой при закрытии окна",
+             self.config_data.get("minimize_to_tray", True), self._minimize),
+        ]
+        for title, description, state, callback in toggles:
+            row = setting(title, description)
+            PillButton(row, title, callback, pal, lambda: self.motion, switch=state).pack(side="right")
+        row = setting("Устройства", "Dark Project KD87A, совместимые VIA и клавиатуры с Direct RGB в OpenRGB")
+        self._button(row, "Найти", self._scan).pack(side="right", padx=(8, 0))
+        self._button(row, "OpenRGB ↗", lambda: webbrowser.open("https://openrgb.org/")).pack(side="right")
+        self._button(self.body, "Выйти из приложения", self._quit).pack(anchor="w", pady=(18, 0))
+
+    def _theme(self, value):
+        self.palette = THEMES[value]
+        self.config_data["theme"] = value
+        self._save()
+        self._build(animate=True)
+
+    def _motion(self, value):
+        self.motion = self.config_data["motion"] = value
+        self._save()
+
+    def _autostart(self, value):
+        if set_autostart(value):
+            self.autostart_on = self.config_data["autostart"] = value
+            self._save()
+            return True
+        messagebox.showerror(APP_NAME, "Не удалось изменить автозапуск Windows.", parent=self)
+        return False
+
+    def _minimize(self, value):
+        self.config_data["minimize_to_tray"] = value
+        self._save()
+
+    def _supported_kinds(self):
+        if self.kb is None:
+            return ["software"]
+        return (["software"] if self.kb.supports_per_key else []) + (
+            ["hardware"] if self.kb.supports_hardware_modes else []) + (
+            ["perkey"] if self.kb.supports_per_key else [])
+
+    def _available_effects(self):
+        if self.light["kind"] == "hardware":
+            return {mode.mode_id: mode.name for mode in self.kb.hardware_modes}
+        return EFFECTS
+
+    def _pick_kind(self, value):
+        self._change("kind", value, rebuild=True)
+
+    def _choose_color(self, key):
+        val = self.brush if key == "brush" else rgb(self.light[key])
+        def apply_color(color):
+            if key == "brush":
+                self.brush = color
+            else:
+                self._change(key, list(color), rebuild=True)
+        ColorPickerDialog(self, val, on_apply=apply_color, palette=self.palette,
+                          accent="#7355cb", accent_hover="#876bdd", icon_path=str(ICON))
+
+    def paint_key(self, key, black):
+        color = (0, 0, 0) if black else self.brush
+        current = self.light["keys"]
+        if tuple(current.get(str(key.addr), (0, 0, 0))) != color:
+            current[str(key.addr)] = list(color)
+            self._change("keys", current)
+
+    def _fill(self, color):
+        self._change("keys", {str(key.addr): list(color) for key in self.kb.keys})
+
+    def _profiles_menu(self, row):
+        profiles = self.light.setdefault("profiles", {})
+        button = self._button(row, "Профили ▾", lambda: menu.tk_popup(button.winfo_rootx(),
+                                                                    button.winfo_rooty()+button.winfo_height()))
+        menu = tk.Menu(button, tearoff=False)
+        for name in sorted(profiles):
+            menu.add_command(label=name, command=lambda n=name: self._change("keys", profiles[n].copy()))
+        if profiles:
+            menu.add_separator()
+        menu.add_command(label="Сохранить текущий…", command=self._save_profile)
+        if profiles:
+            delete = tk.Menu(menu, tearoff=False)
+            for name in sorted(profiles):
+                delete.add_command(label=name, command=lambda n=name: self._delete_profile(n))
+            menu.add_cascade(label="Удалить", menu=delete)
+        button.pack(side="left")
+
+    def _save_profile(self):
+        name = simpledialog.askstring(APP_NAME, "Название профиля", parent=self)
+        if name and name.strip():
+            self.light["profiles"][name.strip()] = self.light["keys"].copy()
+            self._save()
+            self._page()
+
+    def _delete_profile(self, name):
+        if messagebox.askyesno(APP_NAME, f"Удалить профиль «{name}»?", parent=self):
+            del self.light["profiles"][name]
+            self._save()
+            self._page()
+
+    def _persist_light(self):
+        if self.candidate:
+            self.devices[self.candidate.driver_id] = self.light
+            self._save()
+
+    def _change(self, key, value, rebuild=False):
+        self.light[key] = value
+        if key in {"effect", "mode", "kind"}:
+            self.light["disabled"] = False
+        if rebuild:
+            self._page(animate=key == "kind")
+        if self.apply_job:
+            self.after_cancel(self.apply_job)
+        self.apply_job = self.after(90, self._apply_pending)
+
+    def _apply_pending(self):
+        self.apply_job = None
+        self._persist_light()
+        self._apply_lights()
+
+    def _toggle_lights(self):
+        self._change("disabled", not self.light["disabled"], rebuild=True)
+
+    def _apply_lights(self, reenter=False):
+        if self.power_paused or not self.kb or not self.kb.connected:
+            return
+        light = self.light
+        kind = light["kind"]
+        if kind == "software" and not light["disabled"]:
+            self.engine.configure(light["effect"], light["speed"], light["brightness"],
+                                  rgb(light["color1"]), rgb(light["color2"]))
+            self.applied = self.engine.start()
+        else:
+            was_running = self.engine.running
+            self.engine.stop()
+            if light["disabled"] and not self.kb.supports_per_key:
+                self.applied = self.kb.set_hardware_mode(mode=1, brightness=1, color=(0, 0, 0))
+            elif not light["disabled"] and kind == "hardware":
+                self.applied = self.kb.set_hardware_mode(light["mode"], light["hw_brightness"],
+                                                         light["hw_speed"], rgb(light["hw_color"]), light["rainbow"])
+            else:
+                prev = getattr(self, "manual_mode", False)
+                ready = (prev and not was_running and not reenter) or self.kb.enter_per_key_mode()
+                self.manual_mode = ready
+                if ready:
+                    for key in self.kb.keys:
+                        color = (0, 0, 0) if light["disabled"] else rgb(light["keys"].get(str(key.addr), [0, 0, 0]))
+                        key.set_rgb(*color)
+                self.applied = ready and self.kb.push_keys()
+                self._status()
+                return
+        self.manual_mode = False
+        self._status()
+
+    def _scan(self):
+        if self.scan_active or self.power_paused:
+            return
+        self.scan_active = True
+        def discover():
+            try:
+                self.messages.put(("devices", discover_keyboards()))
+            except (OSError, ValueError):
+                self.messages.put(("devices", None))
+        Thread(target=discover, daemon=True).start()
+
+    def _poll(self):
+        self.power_requests.dispatch(self._system_power)
+        try:
+            while True:
+                message = self.messages.get_nowait()
+                if message == "show":
+                    self._show()
+                elif message == "power":
+                    self._toggle_lights()
+                elif message == "quit":
+                    self._quit()
+                    return
+                else:
+                    self._found(message[1])
+        except Empty:
+            pass
+        self.after(80, self._poll)
+
+    def _found(self, candidates):
+        self.scan_active = False
+        if self.scan_timer:
+            self.after_cancel(self.scan_timer)
+        self.scan_timer = self.after(3200, self._scan)
+        if self.power_paused:
+            return
+        if candidates is None:
+            self._status()
+            return
+        self.candidates = candidates
+        known = {item.driver_id: item for item in candidates}
+        wanted = self.config_data.get("selected")
+        next_device = known.get(wanted)
+        if not wanted and candidates:
+            next_device = candidates[0]
+        if next_device is not None:
+            if (self.candidate is None or self.candidate.connection_key != next_device.connection_key or
+                    not self.kb.connected or not self.applied or
+                    (self.light["kind"] == "software" and not self.light["disabled"] and not self.engine.running)):
+                self._attach(next_device)
+        elif self.kb and self.kb.connected:
+            self.engine.stop()
+            self.kb.disconnect()
+            self.applied = False
+        self._update_devices()
+        self._status()
+
+    def _update_devices(self):
+        if self.page != "lighting" or not hasattr(self, "device_combo") or not self.device_combo.winfo_exists():
+            return
+        combo = self.device_combo
+        candidates = self.candidates
+        labels = [item.display_name for item in candidates]
+        names = [f"{label} ({i+1})" if labels.count(label) > 1 else label for i, label in enumerate(labels)]
+        combo.configure(values=names, state="readonly" if candidates else "disabled")
+        index = next((i for i, item in enumerate(candidates) if self.candidate and
+                      item.driver_id == self.candidate.driver_id), None)
+        if index is None:
+            combo.set(self.candidate.display_name if self.candidate else "Выберите клавиатуру" if names else "Нет устройства")
+        else:
+            combo.current(index)
+        combo.bind("<<ComboboxSelected>>", lambda _: self._pick_device(combo.current()))
+
+    def _pick_device(self, index):
+        if 0 <= index < len(self.candidates):
+            self._attach(self.candidates[index])
+            self._update_devices()
+
+    def _attach(self, candidate):
+        if self.apply_job:
+            self.after_cancel(self.apply_job)
+            self.apply_job = None
+            self._persist_light()
+        if self.kb:
+            self.engine.stop()
+            self.kb.disconnect()
+        self.candidate = candidate
+        self.kb = candidate.driver_factory()
+        self.engine = EffectEngine(self.kb)
+        self.applied = self.manual_mode = False
+        saved = self.devices.get(candidate.driver_id)
+        self.light = {**DEFAULT_LIGHT, "keys": {}, **(saved or {})}
+        if saved is None and candidate.driver_id.startswith("dp_kd87a:"):
+            self._migrate_kd87a()
+        choices = self._supported_kinds()
+        if self.light["kind"] not in choices:
+            self.light["kind"] = choices[0]
+        if self.kb.supports_hardware_modes:
+            ids = [mode.mode_id for mode in self.kb.hardware_modes]
+            if self.light["mode"] not in ids:
+                self.light["mode"] = ids[0]
+        if self.light["effect"] not in EFFECTS:
+            self.light["effect"] = DEFAULT_LIGHT["effect"]
+        changed_device = self.config_data.get("selected") != candidate.driver_id
+        self.config_data["selected"] = candidate.driver_id
+        if saved is None or changed_device:
+            self._persist_light()
+        self.kb.connect()
+        self._apply_lights(reenter=True)
+        if self.page == "lighting":
+            self._page()
+
+    def _migrate_kd87a(self):
+        legacy = self.config_data.pop("legacy_light", None)
+        def address_colors(colors):
+            return {str(key.addr): colors[key.name] for key in self.kb.keys if key.name in colors}
+        if legacy is not None:
+            self.light.update(legacy)
+            self.light["keys"] = address_colors(legacy.get("keys", {}))
+        self.light["profiles"] = {
+            name: address_colors(colors) for name, colors in read_object(APP_DIR / "profiles.json").items()
+            if isinstance(colors, dict)
+        }
+
+    def preview_detail(self):
+        if self.kb and self.kb.driver_name == "OpenRGB SDK":
+            return f"{len(self.kb.keys)} LED · OpenRGB"
+        return "Без устройства" if not self.kb else self.kb.driver_name
+
+    def _status(self):
+        if not hasattr(self, "footer"):
+            return
+        if self.saving_error:
+            label = "Параметры не удалось сохранить"
+        elif self.kb and self.kb.connected and self.applied:
+            label = f"●  Подключено   ·   {self.candidate.detail}"
+        elif self.candidate:
+            label = "○  Ожидание клавиатуры · подключение восстановится автоматически"
+        elif self.candidates:
+            label = "○  Выберите клавиатуру из списка"
+        else:
+            label = "○  Подключите совместимую клавиатуру или запустите сервер OpenRGB"
+        self.footer.configure(text=label)
+
+    def _save(self):
+        try:
+            save_settings(self.config_data)
+            self.saving_error = False
+        except OSError:
+            self.saving_error = True
+        self._status()
+
+    def _show(self):
+        self.deiconify()
+        self.lift()
+
+    def _system_power(self, event):
+        if event == "resume":
+            if self.power_paused:
+                self.power_paused = False
+                self._scan()
+            return
+        if self.power_paused:
+            return
+        self.power_paused = True
+        if self.apply_job:
+            self.after_cancel(self.apply_job)
+            self.apply_job = None
+            self._persist_light()
+        if self.kb:
+            self.engine.stop()
+            self.kb.blackout()
+            self.kb.disconnect()
+            self.applied = False
+
+    def _close_window(self):
+        if self.config_data.get("minimize_to_tray", True):
+            self.withdraw()
+        else:
+            self._quit()
+
+    def _quit(self):
+        if self.apply_job:
+            self.after_cancel(self.apply_job)
+            self._persist_light()
+        if self.engine:
+            self.engine.stop()
+            self.kb.disconnect()
+        self.tray.stop()
+        self.destroy()
+
+
+def main():
+    if "--boot-restore" in sys.argv:
+        index = sys.argv.index("--boot-restore")
+        path = Path(sys.argv[index+1]) if index+1 < len(sys.argv) else CONFIG_PATH
+        restore_before_sign_in(path)
+        return
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateEventW.argtypes = (ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR)
+    kernel.CreateEventW.restype = wintypes.HANDLE
+    kernel.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    kernel.SetEvent.argtypes = (wintypes.HANDLE,)
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    handle = kernel.CreateEventW(None, False, False, "Local\\LumaKeys.ShowWindow")
+    existing = ctypes.get_last_error() == 183
+    minimized = "--minimized" in sys.argv
+    if handle and existing:
+        if not minimized:
+            kernel.SetEvent(handle)
+        kernel.CloseHandle(handle)
+        return
+    try:
+        with desktop_control(CONFIG_PATH):
+            app = LumaKeys(minimized)
+            def open_existing():
+                if kernel.WaitForSingleObject(handle, 0) == 0:
+                    app._show()
+                app.after(150, open_existing)
+            if handle:
+                open_existing()
+            app.mainloop()
+    finally:
+        if handle:
+            kernel.CloseHandle(handle)
+
+
+if __name__ == "__main__":
+    main()
