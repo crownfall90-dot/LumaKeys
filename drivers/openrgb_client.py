@@ -178,7 +178,7 @@ def discover_openrgb_devices():
     found = []
     identities = {}
     try:
-        with _open(0.6) as sock:
+        with _open(0.15) as sock:
             _send(sock, 0, _COUNT)
             count, = struct.unpack("<I", _receive(sock, 0, _COUNT))
             for index in range(min(count, 128)):

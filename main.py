@@ -22,6 +22,7 @@ from preview import KeyboardPreview, hex_color
 from settings import APP_DIR, APP_NAME, CONFIG_PATH, DEFAULT_LIGHT, RESOURCE_DIR, load_settings, read_object, rgb, save_settings
 from theme import THEMES, apply_window_backdrop
 from tray import PowerRequests, TrayIcon
+from updater import APP_VERSION, check_for_update, download_update, launch_installer_and_reopen
 
 ICON = RESOURCE_DIR / "lumakeys.ico"
 ACCENT = "#a992ff"
@@ -58,6 +59,9 @@ class LumaKeys(tk.Tk):
         self.color_buttons = {}
         self.power_button = None
         self.rainbow_button = None
+        self.update_button = None
+        self.available_update = None
+        self.updating = False
         self.backdrop_theme = None
         self.scan_active = False
         self.scan_timer = None
@@ -82,6 +86,7 @@ class LumaKeys(tk.Tk):
         if not minimized:
             self.deiconify()
         self.after(0, self._scan)
+        self.after(1500, self._check_updates_bg)
         self.after(80, self._poll)
 
     def _label(self, parent, text, size=10, muted=False, weight="normal"):
@@ -133,6 +138,12 @@ class LumaKeys(tk.Tk):
         nav = self._button(top, "⚙  Настройки" if self.page == "lighting" else "‹  Подсветка",
                            self._navigate)
         nav.pack(side="right")
+        if self.available_update is not None:
+            label = "Загрузка…" if self.updating else f"⬇  Загрузить обновление v{self.available_update.version}"
+            self.update_button = self._button(top, label, self._start_update, primary=True)
+            self.update_button.pack(side="right", padx=(0, 10))
+        else:
+            self.update_button = None
         if self.page == "lighting":
             self.device_combo = self._combo(top, {}, None, self._pick_device, width=38)
             self.device_combo.pack(side="right", padx=(0, 14))
@@ -321,6 +332,12 @@ class LumaKeys(tk.Tk):
         row = setting("Устройства", "Клавиатуры, мыши, геймпады 8BitDo и любые устройства OpenRGB")
         self._button(row, "Найти", self._scan).pack(side="right", padx=(8, 0))
         self._button(row, "OpenRGB ↗", lambda: webbrowser.open("https://openrgb.org/")).pack(side="right")
+        row = setting("Обновления", f"Текущая версия: v{APP_VERSION}")
+        if self.available_update is not None:
+            self._button(row, f"⬇  Загрузить обновление v{self.available_update.version}",
+                         self._start_update, primary=True).pack(side="right")
+        else:
+            self._button(row, "Проверить", lambda: self._check_updates_bg(manual=True)).pack(side="right")
         if self.mouse is not None and self.mouse_dpi:
             row = setting("Чувствительность мыши", self.mouse.device_name)
             values = sorted({self.mouse_dpi, *self.mouse.dpi_presets})
@@ -561,11 +578,71 @@ class LumaKeys(tk.Tk):
                 elif message == "quit":
                     self._quit()
                     return
+                elif isinstance(message, tuple) and message[0] == "update_found":
+                    self._on_update_found(message[1], message[2])
+                elif isinstance(message, tuple) and message[0] == "update_progress":
+                    self._on_update_progress(message[1], message[2])
+                elif isinstance(message, tuple) and message[0] == "update_ready":
+                    self._on_update_ready(message[1])
+                elif isinstance(message, tuple) and message[0] == "update_error":
+                    self._on_update_error(message[1])
                 else:
                     self._found(message[1])
         except Empty:
             pass
         self.after(80, self._poll)
+
+    def _check_updates_bg(self, manual=False):
+        def worker():
+            try:
+                info = check_for_update(APP_VERSION)
+                self.messages.put(("update_found", info, manual))
+            except Exception:
+                if manual:
+                    self.messages.put(("update_found", None, True))
+        Thread(target=worker, daemon=True).start()
+
+    def _on_update_found(self, info, manual):
+        if info is not None:
+            self.available_update = info
+            self._build(animate=False)
+        elif manual:
+            messagebox.showinfo(APP_NAME, f"У вас установлена актуальная версия v{APP_VERSION}.", parent=self)
+
+    def _start_update(self):
+        if self.updating or self.available_update is None:
+            return
+        self.updating = True
+        info = self.available_update
+        if self.update_button and self.update_button.winfo_exists():
+            self.update_button.set_primary(True, "Загрузка 0%…")
+
+        def worker():
+            try:
+                path = download_update(
+                    info,
+                    on_progress=lambda done, total: self.messages.put(("update_progress", done, total)),
+                )
+                self.messages.put(("update_ready", path))
+            except Exception as exc:
+                self.messages.put(("update_error", str(exc)))
+
+        Thread(target=worker, daemon=True).start()
+
+    def _on_update_progress(self, done, total):
+        if self.update_button and self.update_button.winfo_exists():
+            pct = int(done * 100 / total) if total > 0 else 0
+            self.update_button.set_primary(True, f"Загрузка {pct}%…")
+
+    def _on_update_ready(self, path):
+        launch_installer_and_reopen(path)
+        self._quit()
+
+    def _on_update_error(self, message):
+        self.updating = False
+        if self.update_button and self.update_button.winfo_exists() and self.available_update:
+            self.update_button.set_primary(True, f"⬇  Загрузить обновление v{self.available_update.version}")
+        messagebox.showerror(APP_NAME, f"Не удалось загрузить обновление:\n{message}", parent=self)
 
     def _found(self, candidates):
         self.scan_active = False
@@ -709,6 +786,8 @@ class LumaKeys(tk.Tk):
     def _show(self):
         self.deiconify()
         self.lift()
+        self.attributes("-topmost", True)
+        self.after(60, lambda: self.attributes("-topmost", False) if self.winfo_exists() else None)
 
     def _system_power(self, event):
         if event == "resume":

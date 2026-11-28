@@ -225,6 +225,30 @@ class Ultimate2Driver(BaseKeyboardDriver):
             return ok
 
 
+def _dongle_pad_awake(path: str) -> bool:
+    dev = hid.device()
+    try:
+        dev.open_path(path.encode())
+        dev.set_nonblocking(0)
+        dev.write(_build_packet(_CMD_DONGLE_CONN))
+        deadline = time.monotonic() + 0.12
+        while time.monotonic() < deadline:
+            raw = bytes(dev.read(_REPORT_SIZE, 40))
+            if not raw:
+                continue
+            parsed = _parse_reply(raw, _CMD_DONGLE_CONN)
+            if parsed is not None:
+                return bool(parsed[1] and parsed[1][0] == 1)
+    except OSError:
+        pass
+    finally:
+        try:
+            dev.close()
+        except OSError:
+            pass
+    return False
+
+
 def discover_ultimate2():
     targets = (
         (PID_DONGLE, 0xFFA0, "2.4G"),
@@ -238,13 +262,15 @@ def discover_ultimate2():
             if item.path in seen or item.out_len < _REPORT_SIZE:
                 continue
             seen.add(item.path)
+            awake = True if pid != PID_DONGLE else _dongle_pad_awake(item.path)
+            detail = f"{conn} · RGB Fire Ring" if awake else f"{conn} · адаптер (включите геймпад)"
             found.append(DeviceCandidate(
                 f"8bitdo_u2:{item.path}",
                 "8BitDo Ultimate 2",
-                f"{conn} · RGB Fire Ring",
+                detail,
                 lambda p=item.path, product_id=pid: Ultimate2Driver(p, product_id),
                 connection_key=item.path,
                 role="gamepad",
-                can_sync=True,
+                can_sync=awake,
             ))
     return found

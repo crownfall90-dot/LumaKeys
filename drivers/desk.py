@@ -53,32 +53,36 @@ class DeskDriver(BaseKeyboardDriver):
 
     @property
     def connected(self):
-        return bool(self.drivers) and all(driver.connected for driver in self.drivers)
+        return any(driver.connected for driver in self.drivers)
 
     def connect(self):
+        any_ok = False
         for driver in self.drivers:
-            if not driver.connect():
-                self.disconnect()
-                return False
-        return True
+            if driver.connect():
+                any_ok = True
+        return any_ok
 
     def disconnect(self):
         for driver in self.drivers:
             driver.disconnect()
 
     def enter_per_key_mode(self):
-        return all([driver.enter_per_key_mode() for driver in self.drivers])
+        active = [driver for driver in self.drivers if driver.connected]
+        return bool(active) and all([driver.enter_per_key_mode() for driver in active])
 
     def push_keys(self):
         results = []
         for driver, leds in self.parts:
+            if not driver.connected:
+                continue
             for zone, led in zip(driver.keys, leds):
                 zone.set_rgb(led.r, led.g, led.b)
             results.append(driver.push_keys())
-        return all(results)
+        return bool(results) and all(results)
 
     def blackout(self):
-        return all([driver.blackout() for driver in self.drivers])
+        active = [driver for driver in self.drivers if driver.connected]
+        return bool(active) and all([driver.blackout() for driver in active])
 
 
 def desk_candidate(keyboard, mouse):

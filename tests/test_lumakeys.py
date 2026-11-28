@@ -15,6 +15,7 @@ from drivers.ultimate2 import Ultimate2Driver, _build_packet, _crc16
 from drivers.viper_mini import ViperMiniDriver, _REPORT_SIZE, _report
 from effects import EffectEngine, SOFTWARE_EFFECTS
 from settings import load_settings, save_settings
+from updater import parse_version
 
 
 class _DummyDriver(BaseKeyboardDriver):
@@ -212,6 +213,23 @@ class SettingsTests(unittest.TestCase):
             save_settings({"selected": "viper_mini:1", "theme": "glass"}, path=target)
             loaded = load_settings(path=target, legacy=legacy)
             self.assertEqual(loaded["selected"], "viper_mini:1")
+
+
+class UpdaterAndFallbackTests(unittest.TestCase):
+    def test_parse_version_comparison(self):
+        self.assertGreater(parse_version("v1.2.0"), parse_version("1.1.2"))
+        self.assertEqual(parse_version("v1.1.2"), parse_version("1.1.2"))
+
+    def test_desk_driver_continues_when_optional_device_offline(self):
+        kb = _DummyDriver("KD87A", [KeyDef("ESC", 7, 0, 0.0)])
+        offline = _DummyDriver("OfflinePad", [KeyDef("L", 0, 0, 0.0)])
+        offline.connect = lambda: False
+        sync = DeskDriver([kb, offline], roles=("keyboard", "gamepad"))
+        self.assertTrue(sync.connect())
+        self.assertTrue(sync.connected)
+        sync.keys[0].set_rgb(10, 20, 30)
+        self.assertTrue(sync.push_keys())
+        self.assertEqual((kb.keys[0].r, kb.keys[0].g, kb.keys[0].b), (10, 20, 30))
 
 
 if __name__ == "__main__":
