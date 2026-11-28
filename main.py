@@ -837,6 +837,10 @@ class LumaKeys(tk.Tk):
         self.device_rail.yview_moveto(position if physical else 0)
 
     def _pick_device(self, item):
+        if item.driver_factory is None and not self.sync_enabled:
+            if hasattr(self, "status") and self.status.winfo_exists():
+                self.status.configure(text=f"●  {item.display_name}: {item.detail}", fg=self.palette.text_muted)
+            return
         self.focus_id = None if self.sync_enabled and self.focus_id == item.driver_id else item.driver_id
         self.config_data["focused_device"] = self.focus_id
         if not self.sync_enabled and item.driver_factory:

@@ -43,8 +43,15 @@ def discover_devices():
     has_extra = any(item.role in {"pc", "gamepad"} for item in syncable)
     combos = [desk_candidate(keyboard, mouse) for keyboard in keyboards for mouse in mice]
     if len(syncable) >= 2 and (has_extra or len(syncable) > 2 or not combos):
-        combos.append(sync_all_candidate(syncable))
+        combos.append(sync_all_candidate(syncable, shared=True))
     return devices + combos
+
+
+def _hid_channel_label(path: str) -> str:
+    low = path.lower()
+    if "bthenum" in low or "bthle" in low:
+        return "Bluetooth"
+    return "USB / 2.4G"
 
 
 def discover_visible_devices():
@@ -63,6 +70,10 @@ def discover_visible_devices():
         # Composite peripherals can expose a mouse emulation interface.
         if key in extra and item.usage != 6:
             continue
-        extra[key] = DeviceCandidate(key, product, "Подключено · RGB недоступен",
+        channel = _hid_channel_label(item.path)
+        extra[key] = DeviceCandidate(key, product, f"{channel} · без RGB-драйвера",
                                      None, role=roles[item.usage], can_sync=False)
-    return devices + list(extra.values())
+    controllable = [d for d in devices if d.role not in {"desk", "sync"} and d.can_sync]
+    asleep = [d for d in devices if d.role not in {"desk", "sync"} and not d.can_sync]
+    combos = [d for d in devices if d.role in {"desk", "sync"}]
+    return controllable + asleep + list(extra.values()) + combos

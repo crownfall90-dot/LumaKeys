@@ -196,7 +196,8 @@ class DeskAndDiscoveryTests(unittest.TestCase):
         self.assertEqual(len(desk_items), 1)
         self.assertEqual(len(sync_items), 1)
         self.assertEqual(desk_items[0].connection_key, ("kb1", "m1"))
-        self.assertEqual(sync_items[0].connection_key, ("kb1", "m1", 1))
+        self.assertEqual(sync_items[0].driver_id, "desk:shared")
+        self.assertEqual(sync_items[0].connection_key, (("dp_kd87a:kb1", "kb1"), ("viper_mini:m1", "m1"), ("openrgb:fan:0", 1)))
 
     def test_multi_device_sync_driver_updates_all_parts(self):
         kb = _DummyDriver("KD87A", [KeyDef("ESC", 7, 0, 0.0)])
