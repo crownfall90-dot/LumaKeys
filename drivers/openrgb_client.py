@@ -14,6 +14,7 @@ _UPDATE_LEDS, _CUSTOM_MODE = 1050, 1100
 _PROTOCOL = 3
 _KEYBOARD = 5
 _MOUSE = 6
+_GAMEPAD = 10
 _VIRTUAL = 13
 
 
@@ -101,7 +102,7 @@ def _parse_controller(data):
     for _ in range(r.word()):
         names.append(r.string())
         r.uint()
-    return device_type, name, (vendor, serial, location), selected == 1, names, positions
+    return device_type, name, (vendor, serial, location), selected in (1, 2), names, positions
 
 
 def _layout(names, positions):
@@ -193,7 +194,14 @@ def discover_openrgb_devices():
                 digest = hashlib.sha256(repr((name, identity)).encode()).hexdigest()[:24]
                 ordinal = identities.get(digest, 0)
                 identities[digest] = ordinal + 1
-                role = "mouse" if device_type == _MOUSE else ("keyboard" if device_type == _KEYBOARD else "pc")
+                if device_type == _MOUSE:
+                    role = "mouse"
+                elif device_type == _KEYBOARD:
+                    role = "keyboard"
+                elif device_type == _GAMEPAD:
+                    role = "gamepad"
+                else:
+                    role = "pc"
                 found.append(DeviceCandidate(
                     f"openrgb:{digest}:{ordinal}", f"{name} · OpenRGB", f"{len(names)} LED · OpenRGB SDK",
                     lambda i=index, n=name, keys=names, p=positions: OpenRGBDriver(i, n, keys, p),
