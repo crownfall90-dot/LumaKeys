@@ -12,6 +12,9 @@ import drivers
 from drivers.base import BaseKeyboardDriver, DeviceCandidate, KeyDef
 from drivers.dark_project_kd87a import build_kd87a_keymap
 from drivers.desk import DeskDriver
+from drivers.dualsense import build_dualshock4_report, build_dualsense_report
+from drivers.lamp_array import build_lamp_multi_packet, build_lamp_range_packet
+from drivers.laptop_backlight import rgb_to_level
 from drivers.ultimate2 import Ultimate2Driver, _build_packet, _crc16
 from drivers.viper_mini import ViperMiniDriver, _REPORT_SIZE, _report
 from effects import EffectEngine, SOFTWARE_EFFECTS
@@ -156,6 +159,9 @@ class DeskAndDiscoveryTests(unittest.TestCase):
         with patch("drivers.discover_usb_keyboards", return_value=[kb_cand]), \
              patch("drivers.discover_viper_mini", return_value=[native_mouse]), \
              patch("drivers.discover_ultimate2", return_value=[]), \
+             patch("drivers.discover_sony_gamepads", return_value=[]), \
+             patch("drivers.discover_lamp_array", return_value=[]), \
+             patch("drivers.discover_laptop_backlight", return_value=[]), \
              patch("drivers.discover_openrgb_devices", return_value=[dup_openrgb, pc_fans]):
             found = drivers.discover_devices()
 
@@ -196,6 +202,31 @@ class DeskAndDiscoveryTests(unittest.TestCase):
         drv = Ultimate2Driver("dummy-pad")
         self.assertEqual(len(drv.keys), 2)
         self.assertFalse(drv.connected)
+
+    def test_universal_drivers_packets_and_luminance(self):
+        rng_pkt = build_lamp_range_packet(0, 15, 255, 128, 64)
+        self.assertEqual(rng_pkt[0], 0x04)
+        self.assertEqual(rng_pkt[6:9], bytes((255, 128, 64)))
+
+        multi_pkt = build_lamp_multi_packet([(0, 10, 20, 30), (1, 40, 50, 60)])
+        self.assertEqual(multi_pkt[0:2], bytes((0x03, 2)))
+        self.assertEqual(len(multi_pkt), 51)
+
+        ds_usb = build_dualsense_report(100, 150, 200, bluetooth=False)
+        self.assertEqual(len(ds_usb), 48)
+        self.assertEqual(ds_usb[45:48], bytes((100, 150, 200)))
+
+        ds_bt = build_dualsense_report(100, 150, 200, bluetooth=True)
+        self.assertEqual(len(ds_bt), 78)
+        self.assertEqual(ds_bt[46:49], bytes((100, 150, 200)))
+
+        ds4_usb = build_dualshock4_report(10, 20, 30, bluetooth=False)
+        self.assertEqual(len(ds4_usb), 32)
+        self.assertEqual(ds4_usb[6:9], bytes((10, 20, 30)))
+
+        self.assertEqual(rgb_to_level(0, 0, 0, max_level=3), 0)
+        self.assertEqual(rgb_to_level(255, 255, 255, max_level=3), 3)
+        self.assertGreaterEqual(rgb_to_level(80, 80, 80, max_level=3), 1)
 
 
 class EffectsTests(unittest.TestCase):
