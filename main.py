@@ -54,6 +54,11 @@ class LumaKeys(tk.Tk):
         self.page = "lighting"
         self.page_motion = None
         self.apply_job = None
+        self.save_job = None
+        self.color_buttons = {}
+        self.power_button = None
+        self.rainbow_button = None
+        self.backdrop_theme = None
         self.scan_active = False
         self.scan_timer = None
         self.applied = False
@@ -129,7 +134,7 @@ class LumaKeys(tk.Tk):
                            self._navigate)
         nav.pack(side="right")
         if self.page == "lighting":
-            self.device_combo = self._combo(top, {}, None, self._pick_device, width=35)
+            self.device_combo = self._combo(top, {}, None, self._pick_device, width=38)
             self.device_combo.pack(side="right", padx=(0, 14))
             self._update_devices()
         self.stage = tk.Frame(self, bg=pal.bg_main)
@@ -137,7 +142,9 @@ class LumaKeys(tk.Tk):
         self.footer = self._label(self, "", 9, muted=True)
         self.footer.pack(fill="x", padx=32, pady=(0, 12))
         self._page(animate)
-        apply_window_backdrop(self, pal.is_dark, pal.use_glass)
+        if self.backdrop_theme != pal.id:
+            self.backdrop_theme = pal.id
+            apply_window_backdrop(self, pal.is_dark, pal.use_glass)
 
     def _page(self, animate=False):
         if self.page_motion:
@@ -167,14 +174,29 @@ class LumaKeys(tk.Tk):
         self._build(animate=True)
 
     def _lighting_page(self):
+        self.color_buttons = {}
+        self.rainbow_button = None
         panel = self.body
         line = tk.Frame(panel, bg=panel.cget("bg"))
         line.pack(fill="x", pady=(0, 13))
-        heading = {"mouse": "Подсветка мыши", "desk": "Синхронизация"}.get(self.device_role, "Подсветка")
+        heading = {
+            "mouse": "Подсветка мыши",
+            "desk": "Синхронизация",
+            "sync": "Все устройства",
+            "pc": "Подсветка ПК и вентиляторов",
+            "gamepad": "Подсветка геймпада",
+        }.get(self.device_role, "Подсветка")
         self._label(line, heading, 27, weight="bold").pack(side="left")
-        power = self._button(line, "⏻  Включить" if self.light["disabled"] else "⏻  Выключить",
-                             self._toggle_lights, primary=self.light["disabled"])
-        power.pack(side="right", pady=8)
+        self.power_button = self._button(
+            line, "⏻  Включить" if self.light["disabled"] else "⏻  Выключить",
+            self._toggle_lights, primary=self.light["disabled"],
+        )
+        self.power_button.pack(side="right", pady=8)
+        if self.mouse is not None and self.mouse_dpi:
+            values = sorted({self.mouse_dpi, *self.mouse.dpi_presets})
+            dpi_combo = self._combo(line, {value: f"{value} DPI" for value in values},
+                                    self.mouse_dpi, self._change_dpi, 12)
+            dpi_combo.pack(side="right", padx=(0, 10), pady=10)
         self.preview = KeyboardPreview(panel, self)
         self.preview.pack(fill="both", expand=True)
 
@@ -189,14 +211,29 @@ class LumaKeys(tk.Tk):
         self._label(left, "Режим", 9, muted=True).pack(fill="x", pady=(0, 4))
         self._combo(left, {k: KINDS[k] for k in choices}, self.light["kind"], self._pick_kind, 24).pack(fill="x")
         kind = self.light["kind"]
+        quick_colors = (
+            (124, 92, 255), (0, 229, 255), (255, 40, 75), (255, 115, 0),
+            (255, 215, 0), (30, 235, 130), (45, 115, 255), (255, 255, 255),
+        )
         if kind == "perkey":
             self._label(right, "Палитра зон", 9, muted=True).pack(fill="x", pady=(0, 4))
             row = tk.Frame(right, bg=pal.bg_card)
             row.pack(fill="x")
-            self._button(row, "Кисть", lambda: self._choose_color("brush")).pack(side="left", padx=(0, 6))
+            brush_btn = self._button(row, "Кисть", lambda: self._choose_color("brush"),
+                                     tint=hex_color(self.brush))
+            brush_btn.pack(side="left", padx=(0, 6))
+            self.color_buttons["brush"] = brush_btn
             self._button(row, "Залить", lambda: self._fill(self.brush)).pack(side="left", padx=(0, 6))
             self._button(row, "Очистить", lambda: self._fill((0, 0, 0))).pack(side="left", padx=(0, 6))
             self._profiles_menu(row)
+            sw_row = tk.Frame(right, bg=pal.bg_card)
+            sw_row.pack(fill="x", pady=(8, 0))
+            self._label(sw_row, "Быстрый цвет", 9, muted=True).pack(side="left", padx=(0, 8))
+            for col in quick_colors:
+                tk.Button(
+                    sw_row, bg=hex_color(col), relief="flat", bd=0, width=3, cursor="hand2",
+                    command=lambda c=col: self._quick_brush(c),
+                ).pack(side="left", padx=2, ipady=1)
         else:
             row = tk.Frame(right, bg=pal.bg_card)
             row.pack(fill="x")
@@ -212,9 +249,23 @@ class LumaKeys(tk.Tk):
                                       lambda k=color_key: self._choose_color(k),
                                       tint=hex_color(self.light[color_key]))
                 swatch.pack(side="left", anchor="s", padx=(8, 0))
+                self.color_buttons[color_key] = swatch
             if kind == "hardware" and self.kb.supports_rainbow_flag:
-                self._button(row, "Спектр", lambda: self._change("rainbow", not self.light["rainbow"], rebuild=True),
-                             primary=self.light["rainbow"]).pack(side="left", anchor="s", padx=(8, 0))
+                self.rainbow_button = self._button(
+                    row, "Спектр",
+                    lambda: self._change("rainbow", not self.light["rainbow"]),
+                    primary=self.light["rainbow"],
+                )
+                self.rainbow_button.pack(side="left", anchor="s", padx=(8, 0))
+            sw_row = tk.Frame(right, bg=pal.bg_card)
+            sw_row.pack(fill="x", pady=(7, 0))
+            self._label(sw_row, "Быстрый цвет", 9, muted=True).pack(side="left", padx=(0, 8))
+            target_key = "hw_color" if kind == "hardware" else "color1"
+            for col in quick_colors:
+                tk.Button(
+                    sw_row, bg=hex_color(col), relief="flat", bd=0, width=3, cursor="hand2",
+                    command=lambda c=col, k=target_key: self._quick_color(k, c),
+                ).pack(side="left", padx=2, ipady=1)
             sliders = tk.Frame(right, bg=pal.bg_card)
             sliders.pack(fill="x", pady=(7, 0))
             if kind == "hardware":
@@ -267,7 +318,7 @@ class LumaKeys(tk.Tk):
         for title, description, state, callback in toggles:
             row = setting(title, description)
             PillButton(row, title, callback, pal, lambda: self.motion, switch=state).pack(side="right")
-        row = setting("Устройства", "Клавиатуры KD87A и VIA, Viper Mini и устройства OpenRGB")
+        row = setting("Устройства", "Клавиатуры, мыши, геймпады 8BitDo и любые устройства OpenRGB")
         self._button(row, "Найти", self._scan).pack(side="right", padx=(8, 0))
         self._button(row, "OpenRGB ↗", lambda: webbrowser.open("https://openrgb.org/")).pack(side="right")
         if self.mouse is not None and self.mouse_dpi:
@@ -325,13 +376,54 @@ class LumaKeys(tk.Tk):
 
     def _choose_color(self, key):
         val = self.brush if key == "brush" else rgb(self.light[key])
-        def apply_color(color):
+
+        def preview_color(color):
             if key == "brush":
                 self.brush = color
+                if "brush" in self.color_buttons:
+                    self.color_buttons["brush"].set_tint(hex_color(color))
+                if self.device_role == "mouse" and self.kb and len(self.kb.keys) == 1:
+                    self.light["keys"][str(self.kb.keys[0].addr)] = list(color)
+                    self.light["disabled"] = False
+                    self._sync_power_button()
+                    self._apply_lights()
             else:
-                self._change(key, list(color), rebuild=True)
-        ColorPickerDialog(self, val, on_apply=apply_color, palette=self.palette,
+                self.light[key] = list(color)
+                self.light["disabled"] = False
+                self._sync_power_button()
+                if key in self.color_buttons:
+                    self.color_buttons[key].set_tint(hex_color(color))
+                self._apply_lights()
+
+        def apply_color(color):
+            preview_color(color)
+            self._persist_light()
+
+        ColorPickerDialog(self, val, on_preview=preview_color, on_apply=apply_color, palette=self.palette,
                           accent="#7355cb", accent_hover="#876bdd", icon_path=str(ICON))
+
+    def _quick_color(self, key, color):
+        self.light[key] = list(color)
+        self.light["disabled"] = False
+        self._sync_power_button()
+        if key in self.color_buttons:
+            self.color_buttons[key].set_tint(hex_color(color))
+        self._apply_lights()
+        self._schedule_save()
+
+    def _quick_brush(self, color):
+        self.brush = color
+        if "brush" in self.color_buttons:
+            self.color_buttons["brush"].set_tint(hex_color(color))
+        if self.device_role == "mouse" and self.kb and len(self.kb.keys) == 1:
+            self._fill(color)
+
+    def _sync_power_button(self):
+        if self.power_button and self.power_button.winfo_exists():
+            self.power_button.set_primary(
+                self.light["disabled"],
+                "⏻  Включить" if self.light["disabled"] else "⏻  Выключить",
+            )
 
     def paint_key(self, key, black):
         color = (0, 0, 0) if black else self.brush
@@ -378,23 +470,42 @@ class LumaKeys(tk.Tk):
             self.devices[self.candidate.driver_id] = self.light
             self._save()
 
+    def _schedule_save(self):
+        if self.save_job:
+            self.after_cancel(self.save_job)
+        self.save_job = self.after(300, self._flush_save)
+
+    def _flush_save(self):
+        self.save_job = None
+        self._persist_light()
+
     def _change(self, key, value, rebuild=False):
         self.light[key] = value
-        if key in {"effect", "mode", "kind"}:
+        if key in {"effect", "mode", "kind", "color1", "color2", "hw_color"}:
             self.light["disabled"] = False
+            self._sync_power_button()
+        if key == "rainbow" and self.rainbow_button and self.rainbow_button.winfo_exists():
+            self.rainbow_button.set_primary(bool(value))
+        if key == "disabled":
+            self._sync_power_button()
         if rebuild:
             self._page(animate=key == "kind")
+        if self.light["kind"] == "software" and not self.light["disabled"] and self.engine and self.engine.running:
+            self.engine.configure(self.light["effect"], self.light["speed"], self.light["brightness"],
+                                  rgb(self.light["color1"]), rgb(self.light["color2"]))
+            self._schedule_save()
+            return
         if self.apply_job:
             self.after_cancel(self.apply_job)
-        self.apply_job = self.after(90, self._apply_pending)
+        self.apply_job = self.after(18, self._apply_pending)
 
     def _apply_pending(self):
         self.apply_job = None
-        self._persist_light()
         self._apply_lights()
+        self._schedule_save()
 
     def _toggle_lights(self):
-        self._change("disabled", not self.light["disabled"], rebuild=True)
+        self._change("disabled", not self.light["disabled"])
 
     def _apply_lights(self, reenter=False):
         if self.power_paused or not self.kb or not self.kb.connected:
@@ -460,7 +571,8 @@ class LumaKeys(tk.Tk):
         self.scan_active = False
         if self.scan_timer:
             self.after_cancel(self.scan_timer)
-        self.scan_timer = self.after(3200, self._scan)
+        healthy = bool(self.kb and self.kb.connected and self.applied)
+        self.scan_timer = self.after(8000 if healthy else 3000, self._scan)
         if self.power_paused:
             return
         if candidates is None:
@@ -473,8 +585,8 @@ class LumaKeys(tk.Tk):
         if not wanted and candidates:
             next_device = candidates[0]
         if next_device is not None:
-            if (self.candidate is None or self.candidate.connection_key != next_device.connection_key or
-                    not self.kb.connected or not self.applied or
+            if (self.candidate is None or self.candidate.driver_id != next_device.driver_id or
+                    not self.kb.connected or
                     (self.light["kind"] == "software" and not self.light["disabled"] and not self.engine.running)):
                 self._attach(next_device)
         elif self.kb and self.kb.connected:
@@ -509,6 +621,9 @@ class LumaKeys(tk.Tk):
         if self.apply_job:
             self.after_cancel(self.apply_job)
             self.apply_job = None
+        if self.save_job:
+            self.after_cancel(self.save_job)
+            self.save_job = None
             self._persist_light()
         if self.kb:
             self.engine.stop()
@@ -523,7 +638,7 @@ class LumaKeys(tk.Tk):
         self.light = {**DEFAULT_LIGHT, "keys": {}, **(saved or {})}
         if saved is None and candidate.driver_id.startswith("dp_kd87a:"):
             self._migrate_kd87a()
-        if saved is None and candidate.role == "desk":
+        if saved is None and candidate.role in {"desk", "sync"}:
             self.light.update(effect="desk_wave", color1=[90, 57, 255], color2=[0, 242, 199])
         choices = self._supported_kinds()
         if self.light["kind"] not in choices:
@@ -623,6 +738,10 @@ class LumaKeys(tk.Tk):
     def _quit(self):
         if self.apply_job:
             self.after_cancel(self.apply_job)
+            self.apply_job = None
+        if self.save_job:
+            self.after_cancel(self.save_job)
+            self.save_job = None
             self._persist_light()
         if self.engine:
             self.engine.stop()

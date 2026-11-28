@@ -71,6 +71,20 @@ class PillButton(tk.Canvas):
         self._draw()
         self.animation = self.after(16, self._animate, steps-1) if steps else None
 
+    def set_tint(self, tint):
+        if self.tint != tint:
+            self.tint = tint
+            self._draw()
+
+    def set_primary(self, primary, title=None):
+        changed = self.primary != primary or (title is not None and self.title != title)
+        if title is not None:
+            self.title = title
+        self.primary = primary
+        if changed:
+            self.shown = channels(self._fill())
+            self._draw()
+
     def _focus(self, value):
         self.focused = value
         self._draw()

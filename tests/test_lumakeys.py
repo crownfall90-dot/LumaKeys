@@ -11,6 +11,7 @@ import drivers
 from drivers.base import BaseKeyboardDriver, DeviceCandidate, KeyDef
 from drivers.dark_project_kd87a import build_kd87a_keymap
 from drivers.desk import DeskDriver
+from drivers.ultimate2 import Ultimate2Driver, _build_packet, _crc16
 from drivers.viper_mini import ViperMiniDriver, _REPORT_SIZE, _report
 from effects import EffectEngine, SOFTWARE_EFFECTS
 from settings import load_settings, save_settings
@@ -124,20 +125,50 @@ class DeskAndDiscoveryTests(unittest.TestCase):
     def test_discovery_deduplicates_openrgb_viper_and_creates_desk(self):
         kb_cand = DeviceCandidate("dp_kd87a:kb1", "Dark Project KD87A", "USB", lambda: None, connection_key="kb1")
         native_mouse = DeviceCandidate("viper_mini:m1", "Razer Viper Mini", "USB", lambda: None, connection_key="m1", role="mouse")
+        pc_fans = DeviceCandidate("openrgb:fan:0", "ARGB Fans · OpenRGB", "OpenRGB", lambda: None, connection_key=1, role="pc")
         dup_openrgb = DeviceCandidate("openrgb:abc:0", "Razer Viper Mini · OpenRGB", "OpenRGB", lambda: None, connection_key=0, role="mouse")
 
         with patch("drivers.discover_usb_keyboards", return_value=[kb_cand]), \
              patch("drivers.discover_viper_mini", return_value=[native_mouse]), \
-             patch("drivers.discover_openrgb_devices", return_value=[dup_openrgb]):
+             patch("drivers.discover_ultimate2", return_value=[]), \
+             patch("drivers.discover_openrgb_devices", return_value=[dup_openrgb, pc_fans]):
             found = drivers.discover_devices()
 
         ids = [item.driver_id for item in found]
         self.assertIn("dp_kd87a:kb1", ids)
         self.assertIn("viper_mini:m1", ids)
+        self.assertIn("openrgb:fan:0", ids)
         self.assertNotIn("openrgb:abc:0", ids)
         desk_items = [item for item in found if item.role == "desk"]
+        sync_items = [item for item in found if item.role == "sync"]
         self.assertEqual(len(desk_items), 1)
+        self.assertEqual(len(sync_items), 1)
         self.assertEqual(desk_items[0].connection_key, ("kb1", "m1"))
+        self.assertEqual(sync_items[0].connection_key, ("kb1", "m1", 1))
+
+    def test_multi_device_sync_driver_updates_all_parts(self):
+        kb = _DummyDriver("KD87A", [KeyDef("ESC", 7, 0, 0.0)])
+        mouse = _DummyDriver("Viper Mini", [KeyDef("Подсветка", 0, 3, 0.0, 1.25)])
+        fans = _DummyDriver("ARGB Fans", [KeyDef("Fan 1", 0, 0, 0.0), KeyDef("Fan 2", 1, 0, 1.0)])
+        sync = DeskDriver([kb, mouse, fans], roles=("keyboard", "mouse", "pc"))
+        self.assertTrue(sync.connect())
+        self.assertEqual(len(sync.keys), 4)
+        self.assertEqual(len(sync.extra_keys), 2)
+        for k in sync.keys:
+            k.set_rgb(12, 34, 56)
+        self.assertTrue(sync.push_keys())
+        self.assertEqual((fans.keys[1].r, fans.keys[1].g, fans.keys[1].b), (12, 34, 56))
+
+    def test_ultimate2_packet_crc_and_driver(self):
+        payload = b"\x11\x09\x20\x20\xff\x00\x00\x00"
+        pkt = _build_packet(1, 0, data=payload, total=1592, offset=1208)
+        self.assertEqual(len(pkt), 64)
+        self.assertEqual(pkt[:2], b"\x81\x04")
+        crc_le = int.from_bytes(pkt[8:10], "little")
+        self.assertEqual(crc_le, _crc16(payload))
+        drv = Ultimate2Driver("dummy-pad")
+        self.assertEqual(len(drv.keys), 2)
+        self.assertFalse(drv.connected)
 
 
 class EffectsTests(unittest.TestCase):

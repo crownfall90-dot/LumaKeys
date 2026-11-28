@@ -177,6 +177,7 @@ class EffectEngine:
         self.kb = kb
         self.on_frame = on_frame
         self._stop_event = threading.Event()
+        self._wake_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
 
@@ -235,6 +236,7 @@ class EffectEngine:
                 self.color1 = color1
             if color2 is not None:
                 self.color2 = color2
+        self._wake_event.set()
 
     def start(self) -> bool:
         if self.running:
@@ -244,12 +246,14 @@ class EffectEngine:
         if not self.kb.enter_per_key_mode():
             return False
         self._stop_event.clear()
+        self._wake_event.clear()
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
         return True
 
     def stop(self) -> None:
         self._stop_event.set()
+        self._wake_event.set()
         if self._thread is not None:
             self._thread.join()
             self._thread = None
@@ -282,7 +286,8 @@ class EffectEngine:
 
             else:
                 break
-            self._stop_event.wait(0.032)
+            self._wake_event.wait(0.032)
+            self._wake_event.clear()
 
     def _render_frame(
         self,

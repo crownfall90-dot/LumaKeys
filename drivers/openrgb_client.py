@@ -14,6 +14,7 @@ _UPDATE_LEDS, _CUSTOM_MODE = 1050, 1100
 _PROTOCOL = 3
 _KEYBOARD = 5
 _MOUSE = 6
+_VIRTUAL = 13
 
 
 def _read(sock, size):
@@ -187,16 +188,17 @@ def discover_openrgb_devices():
                         _receive(sock, index, _DATA))
                 except (ValueError, struct.error):
                     continue
-                if device_type not in {_KEYBOARD, _MOUSE} or not direct or not names:
+                if device_type == _VIRTUAL or not direct or not names:
                     continue
                 digest = hashlib.sha256(repr((name, identity)).encode()).hexdigest()[:24]
                 ordinal = identities.get(digest, 0)
                 identities[digest] = ordinal + 1
+                role = "mouse" if device_type == _MOUSE else ("keyboard" if device_type == _KEYBOARD else "pc")
                 found.append(DeviceCandidate(
                     f"openrgb:{digest}:{ordinal}", f"{name} · OpenRGB", f"{len(names)} LED · OpenRGB SDK",
                     lambda i=index, n=name, keys=names, p=positions: OpenRGBDriver(i, n, keys, p),
                     connection_key=index,
-                    role="mouse" if device_type == _MOUSE else "keyboard",
+                    role=role,
                 ))
     except (OSError, ValueError, struct.error):
         pass

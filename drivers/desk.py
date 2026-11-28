@@ -1,4 +1,4 @@
-"""Send one animation frame to a keyboard and a mouse using their own drivers."""
+"""Send one animation frame to multiple peripherals using their own drivers."""
 from dataclasses import replace
 from hashlib import sha256
 
@@ -10,36 +10,64 @@ class DeskDriver(BaseKeyboardDriver):
     supports_hardware_modes = False
     supports_rainbow_flag = False
 
-    def __init__(self, keyboard, mouse):
+    def __init__(self, keyboard_or_drivers, mouse=None, roles=None):
         super().__init__()
-        self.keyboard = keyboard
-        self.mouse = mouse
-        self.device_name = f"{keyboard.device_name} + {mouse.device_name}"
-        self.keyboard_keys = [replace(key, addr=i) for i, key in enumerate(keyboard.keys)]
-        right = max(key.col + key.width for key in self.keyboard_keys)
-        self.mouse_keys = [
-            replace(key, addr=len(self.keyboard_keys)+i, col=right+3+key.col)
-            for i, key in enumerate(mouse.keys)
-        ]
-        self.keys = self.keyboard_keys + self.mouse_keys
-        self.parts = ((keyboard, self.keyboard_keys), (mouse, self.mouse_keys))
+        if mouse is not None:
+            drivers = [keyboard_or_drivers, mouse]
+            roles = roles or ("keyboard", "mouse")
+        else:
+            drivers = list(keyboard_or_drivers)
+            roles = roles or tuple("keyboard" if i == 0 else "pc" for i in range(len(drivers)))
+
+        self.drivers = drivers
+        self.device_name = " + ".join(d.device_name for d in drivers)
+        self.keyboard_keys = []
+        self.mouse_keys = []
+        self.gamepad_keys = []
+        self.extra_keys = []
+        self.mouse = next((d for d in drivers if hasattr(d, "get_dpi")), None)
+
+        parts = []
+        keys = []
+        col_offset = 0.0
+        for driver, role in zip(drivers, roles):
+            shifted = [
+                replace(key, addr=len(keys) + i, col=col_offset + key.col)
+                for i, key in enumerate(driver.keys)
+            ]
+            keys.extend(shifted)
+            parts.append((driver, shifted))
+            if role == "keyboard" and not self.keyboard_keys:
+                self.keyboard_keys = shifted
+            elif role == "mouse" and not self.mouse_keys:
+                self.mouse_keys = shifted
+            elif role == "gamepad" and not self.gamepad_keys:
+                self.gamepad_keys = shifted
+            else:
+                self.extra_keys.extend(shifted)
+            width = max((key.col + key.width for key in driver.keys), default=1.0)
+            col_offset += width + 3.0
+
+        self.keys = keys
+        self.parts = tuple(parts)
 
     @property
     def connected(self):
-        return self.keyboard.connected and self.mouse.connected
+        return bool(self.drivers) and all(driver.connected for driver in self.drivers)
 
     def connect(self):
-        if self.keyboard.connect() and self.mouse.connect():
-            return True
-        self.disconnect()
-        return False
+        for driver in self.drivers:
+            if not driver.connect():
+                self.disconnect()
+                return False
+        return True
 
     def disconnect(self):
-        for driver, _ in self.parts:
+        for driver in self.drivers:
             driver.disconnect()
 
     def enter_per_key_mode(self):
-        return all([driver.enter_per_key_mode() for driver, _ in self.parts])
+        return all([driver.enter_per_key_mode() for driver in self.drivers])
 
     def push_keys(self):
         results = []
@@ -50,7 +78,7 @@ class DeskDriver(BaseKeyboardDriver):
         return all(results)
 
     def blackout(self):
-        return all([driver.blackout() for driver, _ in self.parts])
+        return all([driver.blackout() for driver in self.drivers])
 
 
 def desk_candidate(keyboard, mouse):
@@ -61,4 +89,18 @@ def desk_candidate(keyboard, mouse):
         lambda: DeskDriver(keyboard.driver_factory(), mouse.driver_factory()),
         connection_key=(keyboard.connection_key, mouse.connection_key),
         role="desk",
+    )
+
+
+def sync_all_candidate(devices):
+    joined_ids = "\n".join(item.driver_id for item in devices)
+    digest = sha256(joined_ids.encode()).hexdigest()[:24]
+    roles = tuple(item.role for item in devices)
+    return DeviceCandidate(
+        f"desk:all:{digest}",
+        f"Все устройства ({len(devices)}) · Синхронизация",
+        "Общий эффект и палитра для клавиатуры, мыши и ПК",
+        lambda devs=devices, r=roles: DeskDriver([item.driver_factory() for item in devs], roles=r),
+        connection_key=tuple(item.connection_key for item in devices),
+        role="sync",
     )

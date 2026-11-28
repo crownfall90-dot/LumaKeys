@@ -47,6 +47,7 @@ class KeyboardPreview(tk.Canvas):
         self.parts = []
         self.labels = {size: font.Font(self, family="Segoe UI", size=size) for size in range(6, 10)}
         self.colors = {}
+        self.drawn_hex = {}
         self.bind("<Button-1>", self._paint)
         self.bind("<B1-Motion>", self._paint)
         self.bind("<Button-3>", self._paint)
@@ -74,12 +75,12 @@ class KeyboardPreview(tk.Canvas):
         b = (15, 84, 96) if palette.is_dark else (180, 226, 231)
         self.configure(bg=palette.bg_main, cursor="crosshair" if self.app.light["kind"] == "perkey" else "arrow")
         radius = 22
-        for x in range(0, w, 2):
-            t = (x+1) / w
-            distance = max(0, radius-min(x+1, w-x-1))
+        for x in range(0, w, 4):
+            t = (x+2) / w
+            distance = max(0, radius-min(x+2, w-x-2))
             inset = radius - math.sqrt(max(0, radius**2-distance**2))
             tint = mix(a, b, t)
-            self.create_rectangle(x, inset, x+2, h-inset, fill=hex_color(mix(base, tint, 0.36 if glass else 0.10)),
+            self.create_rectangle(x, inset, x+4, h-inset, fill=hex_color(mix(base, tint, 0.36 if glass else 0.10)),
                                   width=0)
         rounded(self, 1, 1, w-1, h-1, radius, fill="", outline=palette.border)
         self.create_text(24, 22, text="ПРЕДПРОСМОТР", anchor="nw", fill=palette.fg_muted,
@@ -97,13 +98,36 @@ class KeyboardPreview(tk.Canvas):
         if role == "mouse":
             self._draw_mouse(w/2, 49, min(151, (h-67)*.65), h-71, keys, palette)
             return
+        if role == "pc":
+            self._draw_pc_leds(w/2, 49, min(w-64, 520), h-71, keys, palette)
+            return
+        if role == "gamepad":
+            self._draw_gamepad(w/2, 54, min(280, (h-64)*1.45), h-78, keys, palette)
+            return
         available_width = w
-        if role == "desk":
-            mouse_width = min(122, max(66, h*.34))
-            available_width -= mouse_width + 80
-            self._draw_mouse(available_width + (w-available_width)/2 - 14, 63,
-                             mouse_width, h-97, self.app.kb.mouse_keys, palette)
-            keys = self.app.kb.keyboard_keys
+        if role in {"desk", "sync"}:
+            kb_keys = getattr(self.app.kb, "keyboard_keys", [])
+            mouse_keys = getattr(self.app.kb, "mouse_keys", [])
+            gamepad_keys = getattr(self.app.kb, "gamepad_keys", [])
+            extra_keys = getattr(self.app.kb, "extra_keys", [])
+            if mouse_keys:
+                mouse_width = min(118, max(64, h*.33))
+                available_width -= mouse_width + 64
+                mouse_center = available_width + mouse_width / 2 + 12
+                self._draw_mouse(mouse_center, 63, mouse_width, h-97, mouse_keys, palette)
+            if gamepad_keys:
+                pad_width = min(150, max(96, h*.46))
+                available_width -= pad_width + 36
+                pad_center = available_width + pad_width / 2 + 10
+                self._draw_gamepad(pad_center, 74, pad_width, h-118, gamepad_keys, palette)
+            if extra_keys:
+                extra_width = min(136, max(84, h*.38))
+                available_width -= extra_width + 36
+                extra_center = available_width + extra_width / 2 + 10
+                self._draw_pc_leds(extra_center, 63, extra_width, h-97, extra_keys, palette)
+            keys = kb_keys
+            if not keys:
+                return
         cols = max(k.col + k.width for k in keys)
         rows = max(k.row for k in keys) + 1
         unit = min(45, (available_width-79) / cols, (h-85) / rows)
@@ -161,6 +185,46 @@ class KeyboardPreview(tk.Canvas):
             mark = self.create_line(x-r*.35, y, x+r*.35, y, fill=palette.border, width=2)
             self.parts.append((key, box, led, mark))
 
+    def _draw_gamepad(self, center, top, width, height, keys, palette):
+        if height < 40 or not keys:
+            return
+        left, right = center - width / 2, center + width / 2
+        bottom = top + height
+        rounded(self, left, top, right, bottom, min(38, width * 0.2),
+                fill=palette.bg_elev, outline=palette.border)
+        r = max(12, min(width * 0.17, height * 0.24))
+        positions = [
+            (center - width * 0.22, top + height * 0.44),
+            (center + width * 0.22, top + height * 0.56),
+        ]
+        for idx, key in enumerate(keys[:2]):
+            cx, cy = positions[idx]
+            box = (cx - r, cy - r, cx + r, cy + r)
+            ring = self.create_oval(*box, fill=palette.bg_hover, outline=palette.border, width=3)
+            cap = self.create_oval(cx - r * 0.52, cy - r * 0.52, cx + r * 0.52, cy + r * 0.52,
+                                   fill=palette.canvas_bg, outline=palette.border)
+            self.parts.append((key, box, ring, cap))
+
+    def _draw_pc_leds(self, center, top, width, height, keys, palette):
+        if height < 30 or not keys:
+            return
+        left, right = center - width / 2, center + width / 2
+        bottom = top + height
+        rounded(self, left, top, right, bottom, 16, fill=palette.canvas_bg, outline=palette.border)
+        columns = max(1, math.ceil(math.sqrt(len(keys))))
+        rows = max(1, math.ceil(len(keys) / columns))
+        cell = min((width - 24) / columns, (height - 24) / rows)
+        for i, key in enumerate(keys):
+            row, col = divmod(i, columns)
+            x = center + (col - (columns - 1) / 2) * cell
+            y = top + height / 2 + (row - (rows - 1) / 2) * cell
+            r = max(4, min(20, cell * 0.36))
+            box = (x - r, y - r, x + r, y + r)
+            led = self.create_oval(*box, fill=palette.bg_elev, outline=palette.border, width=2)
+            mark = self.create_oval(x - r * 0.35, y - r * 0.35, x + r * 0.35, y + r * 0.35,
+                                    fill=palette.bg_hover, outline=palette.border)
+            self.parts.append((key, box, led, mark))
+
     def _tick(self):
         try:
             if not self.winfo_ismapped():
@@ -175,19 +239,29 @@ class KeyboardPreview(tk.Canvas):
                 self.geometry_key = geometry
                 self._draw(w, h, keys, app.palette)
                 self.colors = {}
+                self.drawn_hex = {}
             now = time.monotonic() if app.motion else 0
             base = channels(app.palette.bg_elev)
             edge = channels(app.palette.border)
+            dark = app.palette.is_dark
             for key, _, rect, mark in self.parts:
                 target = self._color(key, now)
-                shown = mix(self.colors.get(rect, target), target, 0.26) if app.motion else target
+                shown = mix(self.colors.get(rect, target), target, 0.32) if app.motion else target
                 self.colors[rect] = shown
                 strength = max(shown) / 255
-                self.itemconfigure(rect, fill=hex_color(mix(base, shown, 0.26 if app.palette.is_dark else 0.15)),
-                                   outline=hex_color(mix(edge, shown, 0.6*strength)))
-                self.itemconfigure(mark, fill=hex_color(mix(edge, shown, 0.9*strength)))
+                fill_h = hex_color(mix(base, shown, 0.28 if dark else 0.17))
+                out_h = hex_color(mix(edge, shown, 0.65*strength))
+                mark_h = hex_color(mix(edge, shown, 0.9*strength))
+                prev = self.drawn_hex.get(rect)
+                if prev != (fill_h, out_h, mark_h):
+                    self.drawn_hex[rect] = (fill_h, out_h, mark_h)
+                    self.itemconfigure(rect, fill=fill_h, outline=out_h)
+                    self.itemconfigure(mark, fill=mark_h)
         finally:
-            self.tick_job = self.after(33 if self.app.motion else 150, self._tick)
+            static = (self.app.light["disabled"] or self.app.light["kind"] == "perkey" or
+                      (self.app.light["kind"] == "software" and self.app.light["effect"] == "static"))
+            delay = 100 if (static or not self.app.motion) else 36
+            self.tick_job = self.after(delay, self._tick)
 
     def _color(self, key, now):
         app = self.app

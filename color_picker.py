@@ -120,7 +120,7 @@ class ColorPickerDialog(tk.Toplevel):
 
         tk.Label(
             root,
-            text="Двигайте курсор по палитре — цвет сразу виден на клавиатуре",
+            text="Двигайте курсор по палитре — цвет сразу виден на устройстве",
             bg=p.bg_main,
             fg=p.fg_muted,
             font=("Segoe UI", 8),
@@ -251,28 +251,36 @@ class ColorPickerDialog(tk.Toplevel):
         apply_btn.pack(side=tk.RIGHT)
 
     def _render_hue_bar(self) -> None:
-        lines = []
+        buf = bytearray(HUE_W * HUE_H * 3)
+        idx = 0
         for y in range(HUE_H):
             h = y / max(1, HUE_H - 1)
             r, g, b = colorsys.hsv_to_rgb(h, 1.0, 1.0)
-            hex_c = f"#{int(r*255):02x}{int(g*255):02x}{int(b*255):02x}"
-            row_str = " ".join([hex_c] * HUE_W)
-            lines.append("{" + row_str + "}")
-        self._hue_img.put(" ".join(lines))
+            row = bytes((int(r * 255), int(g * 255), int(b * 255))) * HUE_W
+            buf[idx:idx + len(row)] = row
+            idx += len(row)
+        header = f"P6\n{HUE_W} {HUE_H}\n255\n".encode("ascii")
+        self._hue_img.configure(data=header + bytes(buf))
 
     def _render_sv_box(self) -> None:
-        h = self.hue
-        lines = []
+        hr, hg, hb = colorsys.hsv_to_rgb(self.hue, 1.0, 1.0)
+        hr255, hg255, hb255 = hr * 255.0, hg * 255.0, hb * 255.0
+        dr, dg, db = hr255 - 255.0, hg255 - 255.0, hb255 - 255.0
         denom = float(SV_SIZE - 1)
+        s_vals = [x / denom for x in range(SV_SIZE)]
+        buf = bytearray(SV_SIZE * SV_SIZE * 3)
+        idx = 0
         for y in range(SV_SIZE):
             v = 1.0 - (y / denom)
-            row_cols = []
-            for x in range(SV_SIZE):
-                s = x / denom
-                r, g, b = colorsys.hsv_to_rgb(h, s, v)
-                row_cols.append(f"#{int(r*255):02x}{int(g*255):02x}{int(b*255):02x}")
-            lines.append("{" + " ".join(row_cols) + "}")
-        self._sv_img.put(" ".join(lines))
+            base = 255.0 * v
+            vr, vg, vb = dr * v, dg * v, db * v
+            for s in s_vals:
+                buf[idx] = int(base + vr * s)
+                buf[idx + 1] = int(base + vg * s)
+                buf[idx + 2] = int(base + vb * s)
+                idx += 3
+        header = f"P6\n{SV_SIZE} {SV_SIZE}\n255\n".encode("ascii")
+        self._sv_img.configure(data=header + bytes(buf))
 
     def _current_rgb(self) -> RGB:
         r, g, b = colorsys.hsv_to_rgb(self.hue, self.sat, self.val)
@@ -342,7 +350,7 @@ class ColorPickerDialog(tk.Toplevel):
         if not self.on_preview:
             return
         now = time.monotonic()
-        if not force and (now - self._last_preview_t) < 0.04:
+        if not force and (now - self._last_preview_t) < 0.025:
             return
         self._last_preview_t = now
         self.on_preview(self._current_rgb())
