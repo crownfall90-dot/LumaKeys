@@ -43,6 +43,7 @@ class DeviceCandidate:
     connection_key: int | str | tuple = 0
     role: str = "keyboard"
     can_sync: bool = True
+    available: bool = True
 
 
 class BaseKeyboardDriver:

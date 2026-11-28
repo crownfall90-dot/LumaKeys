@@ -192,12 +192,31 @@ class DeskAndDiscoveryTests(unittest.TestCase):
         self.assertIn("openrgb:fan:0", ids)
         self.assertNotIn("openrgb:abc:0", ids)
         desk_items = [item for item in found if item.role == "desk"]
-        sync_items = [item for item in found if item.role == "sync"]
+        sync_items = [item for item in found if item.role == "sync" and item.driver_id != "desk:shared"]
+        shared = next(item for item in found if item.driver_id == "desk:shared")
         self.assertEqual(len(desk_items), 1)
         self.assertEqual(len(sync_items), 1)
         self.assertEqual(desk_items[0].connection_key, ("kb1", "m1"))
-        self.assertEqual(sync_items[0].driver_id, "desk:shared")
-        self.assertEqual(sync_items[0].connection_key, (("dp_kd87a:kb1", "kb1"), ("viper_mini:m1", "m1"), ("openrgb:fan:0", 1)))
+        self.assertEqual(sync_items[0].connection_key, ("kb1", "m1", 1))
+        self.assertEqual(shared.connection_key, ((kb_cand.driver_id, "kb1"),
+                                                 (native_mouse.driver_id, "m1"),
+                                                 (pc_fans.driver_id, 1)))
+
+    def test_shared_scene_keeps_its_profile_when_lamp_array_unplugs(self):
+        kb = DeviceCandidate("dp_kd87a:kb", "Keyboard", "USB", lambda: None, connection_key="kb")
+        lamp = DeviceCandidate("lamp_array:lamp", "Lamp", "HID", lambda: None, connection_key="lamp", role="pc")
+        with patch("drivers.discover_usb_keyboards", return_value=[kb]), \
+             patch("drivers.discover_viper_mini", return_value=[]), \
+             patch("drivers.discover_ultimate2", return_value=[]), \
+             patch("drivers.discover_sony_gamepads", return_value=[]), \
+             patch("drivers.discover_laptop_backlight", return_value=[]), \
+             patch("drivers.discover_openrgb_devices", return_value=[]), \
+             patch("drivers.discover_lamp_array", side_effect=[[lamp], []]):
+            full = next(item for item in drivers.discover_devices() if item.driver_id == "desk:shared")
+            remaining = next(item for item in drivers.discover_devices() if item.driver_id == "desk:shared")
+        self.assertEqual(full.driver_id, remaining.driver_id)
+        self.assertEqual(len(full.connection_key), 2)
+        self.assertEqual(remaining.connection_key, ((kb.driver_id, "kb"),))
 
     def test_multi_device_sync_driver_updates_all_parts(self):
         kb = _DummyDriver("KD87A", [KeyDef("ESC", 7, 0, 0.0)])

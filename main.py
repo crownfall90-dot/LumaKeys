@@ -818,7 +818,7 @@ class LumaKeys(tk.Tk):
         self.sync_caption.configure(text=description)
         self.sync_switch.enabled = count >= 2 or bool(self.sync_enabled)
         self.sync_switch.set_switch(bool(self.sync_enabled))
-        signature = (selected, tuple((item.driver_id, item.display_name, item.detail) for item in physical),
+        signature = (selected, tuple((item.driver_id, item.display_name, item.detail, item.available) for item in physical),
                      not physical and self.scan_active)
         if signature == self.sidebar_signature:
             return

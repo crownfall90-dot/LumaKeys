@@ -32,10 +32,12 @@ def discover_devices():
     native_kb = discover_usb_keyboards()
     native_mice = discover_viper_mini()
     native_pads = discover_ultimate2() + discover_sony_gamepads()
-    openrgb = [item for item in discover_openrgb_devices()
-               if not (native_mice and item.display_name == "Razer Viper Mini · OpenRGB")]
     lamp_array = discover_lamp_array()
     laptop = discover_laptop_backlight()
+    native_labels = {item.display_name.split(" · ", 1)[0].casefold()
+                     for item in native_kb + native_mice + native_pads + lamp_array + laptop}
+    openrgb = [item for item in discover_openrgb_devices()
+               if item.display_name.split(" · ", 1)[0].casefold() not in native_labels]
     devices = native_kb + native_mice + native_pads + openrgb + lamp_array + laptop
     syncable = [item for item in devices if item.can_sync]
     mice = [item for item in syncable if item.role == "mouse"]
@@ -43,6 +45,8 @@ def discover_devices():
     has_extra = any(item.role in {"pc", "gamepad"} for item in syncable)
     combos = [desk_candidate(keyboard, mouse) for keyboard in keyboards for mouse in mice]
     if len(syncable) >= 2 and (has_extra or len(syncable) > 2 or not combos):
+        combos.append(sync_all_candidate(syncable))
+    if syncable:
         combos.append(sync_all_candidate(syncable, shared=True))
     return devices + combos
 

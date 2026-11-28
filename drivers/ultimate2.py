@@ -333,5 +333,6 @@ def discover_ultimate2():
                 connection_key=item.path,
                 role="gamepad",
                 can_sync=awake,
+                available=awake,
             ))
     return found

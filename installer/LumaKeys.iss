@@ -1,5 +1,5 @@
 #define MyAppName "Luma"
-#define MyAppVersion "1.2.1"
+#define MyAppVersion "1.3.0"
 #define MyAppPublisher "crownfall90-dot"
 #define MyAppURL "https://github.com/crownfall90-dot/LumaKeys"
 #define MyAppExeName "LumaKeys.exe"

@@ -285,7 +285,10 @@ class DeviceCard(PillButton):
         if title != self.title:
             title += "…"
         self.create_text(57, 20, text=title, anchor="w", fill=palette.fg_text, font=self.font)
-        caption = "RGB · подключено" if self.item.driver_factory else "Подключено · без RGB"
+        if not self.item.available:
+            caption = "Адаптер · включите устройство"
+        else:
+            caption = "RGB · подключено" if self.item.driver_factory else "Подключено · без RGB"
         self.create_text(57, 37, text=caption, anchor="w", fill=palette.fg_muted, font=self.caption)
         if self.active:
             self.create_oval(w-16, 24, w-10, 30, fill=color, outline="")
