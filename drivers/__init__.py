@@ -60,24 +60,7 @@ def _hid_channel_label(path: str) -> str:
 
 def discover_visible_devices():
     devices = discover_devices()
-    physical = [item for item in devices if item.role not in {"desk", "sync"}]
-    supported = " ".join(item.driver_id.casefold() for item in physical)
-    labels = {item.display_name.split(" · ")[0].casefold() for item in physical}
-    roles = {2: "mouse", 4: "gamepad", 5: "gamepad", 6: "keyboard"}
-    extra = {}
-    for item in enumerate_hid_devices(usage_page=1):
-        product = item.product.strip()
-        vid_pid = f"vid_{item.vid:04x}&pid_{item.pid:04x}"
-        if not product or item.usage not in roles or vid_pid in supported or product.casefold() in labels:
-            continue
-        key = f"hid:{vid_pid}:{product}"
-        # Composite peripherals can expose a mouse emulation interface.
-        if key in extra and item.usage != 6:
-            continue
-        channel = _hid_channel_label(item.path)
-        extra[key] = DeviceCandidate(key, product, f"{channel} · без RGB-драйвера",
-                                     None, role=roles[item.usage], can_sync=False)
     controllable = [d for d in devices if d.role not in {"desk", "sync"} and d.can_sync]
-    asleep = [d for d in devices if d.role not in {"desk", "sync"} and not d.can_sync]
+    asleep = [d for d in devices if d.role not in {"desk", "sync"} and not d.can_sync and d.driver_factory is not None]
     combos = [d for d in devices if d.role in {"desk", "sync"}]
-    return controllable + asleep + list(extra.values()) + combos
+    return controllable + asleep + combos

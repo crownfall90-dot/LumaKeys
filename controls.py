@@ -1,9 +1,94 @@
 """Rounded, keyboard-operable controls for the LumaKeys interface."""
+from functools import lru_cache
 import tkinter as tk
 from tkinter import font
 import time
 
 from preview import channels, hex_color, mix, rounded
+
+
+@lru_cache(maxsize=256)
+def smooth_circle_image(size: int, fill_hex: str, bg_hex: str, border_hex: str = "") -> tk.PhotoImage:
+    """Render an anti-aliased circle using 4x4 subpixel supersampling."""
+    fc = channels(fill_hex)
+    bc = channels(bg_hex)
+    ec = channels(border_hex) if border_hex else None
+    r_outer = size * 0.5 - 0.6
+    r_inner = max(0.0, r_outer - 1.2) if ec is not None else r_outer
+    r_out2, r_in2 = r_outer * r_outer, r_inner * r_inner
+    cx = cy = size * 0.5
+    subs = (0.125, 0.375, 0.625, 0.875)
+    buf = bytearray(size * size * 3)
+    idx = 0
+    for py in range(size):
+        for px in range(size):
+            cov_fill = 0
+            cov_edge = 0
+            for sy in subs:
+                dy = (py + sy) - cy
+                dy2 = dy * dy
+                for sx in subs:
+                    dx = (px + sx) - cx
+                    d2 = dx * dx + dy2
+                    if d2 <= r_in2:
+                        cov_fill += 1
+                    elif d2 <= r_out2:
+                        cov_edge += 1
+            cov_bg = 16 - cov_fill - cov_edge
+            if ec is not None:
+                r = (fc[0] * cov_fill + ec[0] * cov_edge + bc[0] * cov_bg) // 16
+                g = (fc[1] * cov_fill + ec[1] * cov_edge + bc[1] * cov_bg) // 16
+                b = (fc[2] * cov_fill + ec[2] * cov_edge + bc[2] * cov_bg) // 16
+            else:
+                r = (fc[0] * (cov_fill + cov_edge) + bc[0] * cov_bg) // 16
+                g = (fc[1] * (cov_fill + cov_edge) + bc[1] * cov_bg) // 16
+                b = (fc[2] * (cov_fill + cov_edge) + bc[2] * cov_bg) // 16
+            buf[idx] = r
+            buf[idx + 1] = g
+            buf[idx + 2] = b
+            idx += 3
+    header = f"P6\n{size} {size}\n255\n".encode("ascii")
+    return tk.PhotoImage(data=header + bytes(buf), format="PPM")
+
+
+class ColorDot(tk.Canvas):
+    """Smooth anti-aliased round color swatch button."""
+
+    def __init__(self, parent, color_hex: str, invoke, palette, size: int = 24):
+        self.color_hex = color_hex
+        self.invoke = invoke
+        self.palette = palette
+        self.size = size
+        self.hover = False
+        self._img = None
+        super().__init__(parent, bg=parent.cget("bg"), width=size, height=size,
+                         highlightthickness=0, cursor="hand2", takefocus=True)
+        self.bind("<Enter>", lambda _: self._set_hover(True))
+        self.bind("<Leave>", lambda _: self._set_hover(False))
+        self.bind("<ButtonRelease-1>", self._click)
+        self.bind("<space>", lambda _: self._activate())
+        self.bind("<Return>", lambda _: self._activate())
+        self._draw()
+
+    def _set_hover(self, value: bool) -> None:
+        if self.hover != value:
+            self.hover = value
+            self._draw()
+
+    def _click(self, event) -> None:
+        if 0 <= event.x < self.winfo_width() and 0 <= event.y < self.winfo_height():
+            self._activate()
+
+    def _activate(self) -> str:
+        self.invoke()
+        return "break"
+
+    def _draw(self) -> None:
+        self.delete("all")
+        border = "#ffffff" if self.hover else self.palette.border
+        d = self.size - 2 if not self.hover else self.size
+        self._img = smooth_circle_image(d, self.color_hex, self.cget("bg"), border)
+        self.create_image(self.size / 2, self.size / 2, image=self._img)
 
 
 class PillButton(tk.Canvas):
@@ -131,20 +216,22 @@ class PillButton(tk.Canvas):
         if self.switch is not None:
             x = getattr(self, "thumb", self._thumb_target())
             self.thumb = x
-            rounded(self, 1, 4, 49, 32, 13, fill=hex_color(self.shown),
+            bg_pill = hex_color(self.shown)
+            rounded(self, 1, 4, 49, 32, 13, fill=bg_pill,
                     outline="#a992ff" if self.focused else self.palette.border)
-            self.create_oval(x-10, 8, x+10, 29, fill="#10101a", outline="", stipple="gray50")
-            self.create_oval(x-10, 7, x+10, 27, fill="#fafaff", outline="")
+            self._thumb_img = smooth_circle_image(20, "#fafaff", bg_pill)
+            self.create_image(x, 18, image=self._thumb_img)
             return
         inset = 2 if self.pressed and self.motion() else 0
+        bg_pill = hex_color(self.shown)
         rounded(self, 1+inset, 1+inset, w-1-inset, h-1-inset, min(17, h/2),
-                fill=hex_color(self.shown),
+                fill=bg_pill,
                 outline="#a992ff" if self.focused else self.palette.border)
         if self.tint:
             x = 16 if self.title else w/2
-            radius = 4 if self.title else 7
-            self.create_oval(x-radius, h/2-radius, x+radius, h/2+radius,
-                             fill=self.tint, outline=self.palette.border)
+            d = 10 if self.title else 16
+            self._tint_img = smooth_circle_image(d, self.tint, bg_pill, self.palette.border)
+            self.create_image(x, h/2, image=self._tint_img)
         offset = 13 if self.busy else 4 if self.tint else 0
         if self.busy:
             angle = int(time.monotonic()*360) % 360 if self.motion() else 35
@@ -233,9 +320,13 @@ class ThemeTile(PillButton):
         self.configure(width=118, height=57)
 
     def _draw_title(self, w, h, offset):
+        bg_pill = hex_color(self.shown)
+        self._dot_imgs = []
         for i, color in enumerate((self.theme.bg_main, self.theme.bg_elev, self.theme.fg_text)):
-            x = w/2 - 20 + i*15
-            self.create_oval(x, 9, x+11, 20, fill=color, outline=self.theme.border)
+            x = w/2 - 15 + i*15
+            img = smooth_circle_image(12, color, bg_pill, self.theme.border)
+            self._dot_imgs.append(img)
+            self.create_image(x, 15, image=img)
         self.create_text(w/2, h-17, text=self.title,
                          fill="#201739" if self.primary else self.palette.fg_text, font=self.font)
 

@@ -19,7 +19,7 @@ from drivers.lamp_array import build_lamp_multi_packet, build_lamp_range_packet
 from drivers.laptop_backlight import rgb_to_level
 from drivers.ultimate2 import PID_DONGLE, Ultimate2Driver, _build_packet, _crc16, discover_ultimate2
 from drivers.viper_mini import ViperMiniDriver, _REPORT_SIZE, _report
-from effects import EffectEngine, SOFTWARE_EFFECTS
+from effects import EffectEngine, SOFTWARE_EFFECTS, sample_palette
 from main import LumaKeys
 from settings import DEFAULT_LIGHT, load_settings, remember_effect_palette, save_settings, select_effect_palette
 from updater import parse_version
@@ -41,12 +41,13 @@ class TestBackgroundLighting(unittest.TestCase):
         with patch("drivers.ultimate2.enumerate_hid_devices",
                    side_effect=lambda **filters: [usb] if filters["pid"] == PID_DONGLE else []), \
              patch("drivers.ultimate2._dongle_pad_awake", return_value=False):
-            pad, receiver = discover_ultimate2()
+            found = discover_ultimate2()
+        self.assertEqual(len(found), 1)
+        pad = found[0]
+        self.assertEqual(pad.role, "gamepad")
         self.assertFalse(pad.available)
-        self.assertEqual(receiver.role, "receiver")
-        self.assertTrue(receiver.available)
-        self.assertFalse(receiver.can_sync)
-        self.assertIsNone(receiver.driver_factory)
+        self.assertFalse(pad.can_sync)
+        self.assertIsNotNone(pad.driver_factory)
 
     def test_static_effect_sleeps_and_applies_color_changes(self):
         driver = _DummyDriver("Keyboard", [KeyDef("A", 1, 0, 0)])
@@ -348,6 +349,22 @@ class EffectsTests(unittest.TestCase):
                     for ch in (key.r, key.g, key.b):
                         self.assertGreaterEqual(ch, 0)
                         self.assertLessEqual(ch, 255)
+
+    def test_effect_offsets_and_direction_shift_output(self):
+        kb = _DummyDriver("KD87A", build_kd87a_keymap())
+        engine = EffectEngine(kb)
+        engine._render_frame("rainbow_wave", 1.0, 0.032, 1.0, 1.0, (124, 92, 255), (0, 229, 255), ox=0.0, oy=0.0, direction=1)
+        center = [(k.r, k.g, k.b) for k in kb.keys]
+        engine._render_frame("rainbow_wave", 1.0, 0.032, 1.0, 1.0, (124, 92, 255), (0, 229, 255), ox=0.5, oy=0.5, direction=-1)
+        shifted = [(k.r, k.g, k.b) for k in kb.keys]
+        self.assertNotEqual(center, shifted)
+
+        pal7 = [(255, 0, 0), (255, 128, 0), (255, 255, 0), (0, 255, 0), (0, 255, 255), (0, 0, 255), (255, 0, 255)]
+        sampled = {sample_palette(pal7, i / 7.0, cyclic=True) for i in range(7)}
+        self.assertEqual(sampled, set(pal7))
+        engine._render_frame("gradient", 0.0, 0.032, 1.0, 1.0, pal7[0], pal7[1], pal=pal7)
+        unique_colors = {(k.r, k.g, k.b) for k in kb.keys}
+        self.assertGreaterEqual(len(unique_colors), 7)
 
 
 class SettingsTests(unittest.TestCase):

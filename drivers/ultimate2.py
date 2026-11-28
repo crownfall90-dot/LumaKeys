@@ -335,14 +335,4 @@ def discover_ultimate2():
                 can_sync=awake,
                 available=awake,
             ))
-            if pid == PID_DONGLE:
-                found.append(DeviceCandidate(
-                    f"8bitdo_receiver:{item.path}",
-                    "8BitDo · USB-приёмник",
-                    "USB · док-станция / адаптер 2.4G",
-                    None,
-                    connection_key=item.path,
-                    role="receiver",
-                    can_sync=False,
-                ))
     return found

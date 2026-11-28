@@ -25,12 +25,18 @@ SOFTWARE_EFFECTS: List[Tuple[str, str]] = [
     ("reactive_ripple", "Реактивная волна (нажатия)"),
     ("ambilight", "Амбилайт экрана"),
     ("fire", "Живой огонь"),
+    ("lava_lamp", "Лава-лампа"),
+    ("plasma", "Неоновая плазма"),
+    ("aurora", "Северное сияние"),
+    ("ocean_tide", "Океанский прилив"),
+    ("sunset", "Кибер-закат"),
+    ("meteor_shower", "Метеорный поток"),
     ("spiral_vortex", "Неоновый вихрь"),
     ("knight_rider", "Сканер (Knight Rider)"),
+    ("heartbeat", "Пульс сердца"),
     ("color_cycle", "Плавный перелив"),
     ("gradient", "Двухцветный градиент"),
     ("breathing", "Дыхание"),
-    ("aurora", "Северное сияние"),
     ("cyber_police", "Неоновая мигалка"),
     ("sparkle", "Искры (Звёздное небо)"),
     ("twinkle_rainbow", "Радужное мерцание"),
@@ -170,6 +176,25 @@ def _scale_rgb(c: RGB, factor: float) -> RGB:
     )
 
 
+def sample_palette(palette: List[RGB], t: float, cyclic: bool = True) -> RGB:
+    """Interpolate smoothly across all N colors in the palette (1..7)."""
+    n = len(palette)
+    if n == 0:
+        return (124, 92, 255)
+    if n == 1:
+        return palette[0]
+    if cyclic:
+        pos = (t % 1.0) * n
+        idx = int(pos) % n
+        frac = pos - int(pos)
+        return _lerp_rgb(palette[idx], palette[(idx + 1) % n], frac)
+    t_clamped = max(0.0, min(1.0, t))
+    pos = t_clamped * (n - 1)
+    idx = min(n - 2, int(pos))
+    frac = pos - idx
+    return _lerp_rgb(palette[idx], palette[idx + 1], frac)
+
+
 class EffectEngine:
     """Управляет фоновым рендерингом программных эффектов."""
 
@@ -185,8 +210,12 @@ class EffectEngine:
         self.effect_id: str = "rainbow_wave"
         self.speed: float = 1.0
         self.brightness: float = 1.0
+        self.offset_x: float = 0.0
+        self.offset_y: float = 0.0
+        self.direction: int = 1
         self.color1: RGB = (124, 92, 255)
         self.color2: RGB = (0, 229, 255)
+        self.palette: List[RGB] = [(124, 92, 255), (0, 229, 255)]
 
         self._rain_drops: Dict[int, float] = {}
         self._ripples: List[Tuple[float, float, float]] = []
@@ -234,18 +263,37 @@ class EffectEngine:
         brightness: Optional[float] = None,
         color1: Optional[RGB] = None,
         color2: Optional[RGB] = None,
+        offset_x: Optional[float] = None,
+        offset_y: Optional[float] = None,
+        direction: Optional[int] = None,
+        palette: Optional[List[RGB]] = None,
     ) -> None:
         with self._lock:
             if effect_id is not None:
                 self.effect_id = effect_id
             if speed is not None:
-                self.speed = max(0.2, min(3.5, float(speed)))
+                self.speed = max(0.1, min(4.0, float(speed)))
             if brightness is not None:
                 self.brightness = max(0.0, min(1.0, float(brightness)))
-            if color1 is not None:
-                self.color1 = color1
-            if color2 is not None:
-                self.color2 = color2
+            if palette is not None and len(palette) >= 1:
+                self.palette = [tuple(c) for c in palette[:7]]  # type: ignore[misc]
+                self.color1 = self.palette[0]
+                self.color2 = self.palette[1] if len(self.palette) > 1 else self.palette[0]
+            else:
+                if color1 is not None:
+                    self.color1 = color1
+                    if self.palette:
+                        self.palette[0] = color1
+                if color2 is not None:
+                    self.color2 = color2
+                    if len(self.palette) > 1:
+                        self.palette[1] = color2
+            if offset_x is not None:
+                self.offset_x = max(-1.0, min(1.0, float(offset_x)))
+            if offset_y is not None:
+                self.offset_y = max(-1.0, min(1.0, float(offset_y)))
+            if direction is not None:
+                self.direction = -1 if int(direction) < 0 else 1
         self._wake_event.set()
 
     def start(self) -> bool:
@@ -285,6 +333,8 @@ class EffectEngine:
             with self._lock:
                 eff, spd, br = self.effect_id, self.speed, self.brightness
                 c1, c2, background = self.color1, self.color2, self._background
+                ox, oy, direction = self.offset_x, self.offset_y, self.direction
+                pal = list(self.palette) if self.palette else [c1, c2]
             if eff != previous_effect:
                 self._screen_sample_at = -math.inf
                 self._screen_pixels = None
@@ -292,7 +342,7 @@ class EffectEngine:
             if br == 0:
                 self.kb.fill_all(0, 0, 0)
             else:
-                self._render_frame(eff, elapsed, dt, spd, br, c1, c2)
+                self._render_frame(eff, elapsed, dt, spd, br, c1, c2, ox=ox, oy=oy, direction=direction, pal=pal)
             frame = bytes(channel for key in self.kb.keys for channel in (key.r, key.g, key.b))
             if frame != previous_frame:
                 if not self.kb.push_keys():
@@ -319,8 +369,16 @@ class EffectEngine:
         br: float,
         c1: RGB,
         c2: RGB,
+        ox: float = 0.0,
+        oy: float = 0.0,
+        direction: int = 1,
+        pal: Optional[List[RGB]] = None,
     ) -> None:
         keys = self.kb.keys
+        pal = pal if pal and len(pal) >= 1 else [c1, c2]
+        t_dir = elapsed * spd * (-1 if direction < 0 else 1)
+        shift_x = ox * max(9.0, self._desk_width * 0.5)
+        shift_y = oy * 2.5
 
         if eff == "static":
             col = _scale_rgb(c1, br)
@@ -328,17 +386,18 @@ class EffectEngine:
                 k.set_rgb(*col)
 
         elif eff == "desk_wave":
-            phase = (elapsed * spd * 0.32) % 1.0
+            phase = (t_dir * 0.32) % 1.0
             for key in keys:
-                x = (key.col + key.width/2) / self._desk_width
-                sweep = 0.5 + 0.5 * math.cos((x-phase) * math.tau)
-                color = _lerp_rgb(c1, c2, sweep**2)
-                key.set_rgb(*_scale_rgb(color, br*(0.35 + 0.65*sweep)))
+                x = (key.col + key.width / 2 - shift_x) / self._desk_width
+                y_tilt = (key.row - shift_y) * 0.025
+                sweep = 0.5 + 0.5 * math.cos((x + y_tilt - phase) * math.tau)
+                color = sample_palette(pal, (x + y_tilt - phase) % 1.0, cyclic=True)
+                key.set_rgb(*_scale_rgb(color, br * (0.42 + 0.58 * sweep)))
 
         elif eff == "rainbow_wave":
-            phase = elapsed * spd * 0.25
+            phase = t_dir * 0.25
             for k in keys:
-                hue = (k.col / 18.5 + k.row * 0.04 - phase) % 1.0
+                hue = ((k.col - shift_x) / 18.5 + (k.row - shift_y) * 0.04 - phase) % 1.0
                 k.set_rgb(*_hsv_to_rgb255(hue, 1.0, br))
 
         elif eff == "confetti":
@@ -353,8 +412,8 @@ class EffectEngine:
                 k.set_rgb(*_scale_rgb(self._confetti_colors[i], lvl * br))
 
         elif eff == "spiral_vortex":
-            cx, cy = 9.0, 2.5
-            phase = elapsed * spd * 1.8
+            cx, cy = 9.0 + shift_x, 2.5 + shift_y
+            phase = t_dir * 1.8
             for k in keys:
                 dx = (k.col + k.width * 0.5) - cx
                 dy = (k.row - cy) * 1.4
@@ -365,7 +424,7 @@ class EffectEngine:
 
         elif eff == "knight_rider":
             half = max(9.0, self._desk_width * 0.5)
-            pos = half + half * math.sin(elapsed * spd * 2.2)
+            pos = half + shift_x + half * math.sin(t_dir * 2.2)
             for k in keys:
                 kx = k.col + k.width * 0.5
                 dist = abs(kx - pos)
@@ -380,23 +439,21 @@ class EffectEngine:
                 k.set_rgb(*_scale_rgb(rgb, br))
 
         elif eff == "color_cycle":
-            hue = (elapsed * spd * 0.12) % 1.0
+            hue = (t_dir * 0.12) % 1.0
             col = _hsv_to_rgb255(hue, 1.0, br)
             for k in keys:
                 k.set_rgb(*col)
 
         elif eff == "cyber_police":
-            phase = (elapsed * spd * 2.6) % 2.0
-            left_on = phase < 1.0
-            sub = (phase % 1.0)
-            flash = 1.0 if (sub < 0.22 or (0.35 < sub < 0.57)) else 0.12
-            mid = max(9.0, self._desk_width * 0.5)
+            phase = (t_dir * 2.6) % len(pal)
+            active_zone = int(phase) % len(pal)
+            sub = phase - int(phase)
+            flash = 1.0 if (sub < 0.22 or (0.35 < sub < 0.57)) else 0.14
+            width = max(1.0, self._desk_width)
             for k in keys:
-                is_left = (k.col + k.width * 0.5) < mid
-                if is_left:
-                    col = _scale_rgb(c1, (flash if left_on else 0.08) * br)
-                else:
-                    col = _scale_rgb(c2, (flash if not left_on else 0.08) * br)
+                x_norm = max(0.0, min(0.999, (k.col + k.width * 0.5 - shift_x) / width))
+                zone = int(x_norm * len(pal)) % len(pal)
+                col = _scale_rgb(pal[zone], (flash if zone == active_zone else 0.09) * br)
                 k.set_rgb(*col)
 
         elif eff == "twinkle_rainbow":
@@ -493,23 +550,24 @@ class EffectEngine:
                 k.set_rgb(*_scale_rgb(rgb, br))
 
         elif eff == "gradient":
-            phase = elapsed * spd * 0.8
+            phase = t_dir * 0.14
             for k in keys:
-                wave = 0.5 + 0.5 * math.sin(k.col * 0.32 - phase)
-                rgb = _lerp_rgb(c1, c2, wave)
+                t = ((k.col - shift_x) / max(1.0, self._desk_width) + (k.row - shift_y) * 0.04 - phase) % 1.0
+                rgb = sample_palette(pal, t, cyclic=True)
                 k.set_rgb(*_scale_rgb(rgb, br))
 
         elif eff == "breathing":
             pulse = 0.5 - 0.5 * math.cos(elapsed * spd * 2.2)
-            factor = (0.06 + 0.94 * pulse) * br
-            col = _scale_rgb(c1, factor)
+            cycle = (elapsed * spd * 0.35) % max(1, len(pal))
+            idx = int(cycle) % len(pal)
+            col = _scale_rgb(pal[idx], (0.06 + 0.94 * pulse) * br)
             for k in keys:
                 k.set_rgb(*col)
 
         elif eff == "aurora":
-            phase = elapsed * spd * 0.55
+            phase = t_dir * 0.55
             for k in keys:
-                v = 0.5 + 0.5 * math.sin(k.col * 0.35 + phase + math.sin(k.row * 0.7 - phase * 0.6))
+                v = 0.5 + 0.5 * math.sin((k.col - shift_x) * 0.35 + phase + math.sin((k.row - shift_y) * 0.7 - phase * 0.6))
                 hue = 0.42 + 0.32 * v
                 k.set_rgb(*_hsv_to_rgb255(hue, 0.92, br * (0.45 + 0.55 * v)))
 
@@ -520,7 +578,7 @@ class EffectEngine:
                 self._sparkle_levels[i] = max(0.0, self._sparkle_levels[i] - decay)
                 if random.random() < spawn_chance * 0.12:
                     self._sparkle_levels[i] = 1.0
-                    self._sparkle_colors[i] = c1 if random.random() < 0.5 else c2
+                    self._sparkle_colors[i] = random.choice(pal)
                 lvl = self._sparkle_levels[i]
                 base = _scale_rgb(c1, 0.06 * br)
                 spark = _scale_rgb(self._sparkle_colors[i], lvl * br)
@@ -556,3 +614,78 @@ class EffectEngine:
                         k.set_rgb(*_scale_rgb(c1, fade * br))
                     else:
                         k.set_rgb(*_scale_rgb(c1, 0.04 * br))
+
+        elif eff == "lava_lamp":
+            t = t_dir * 0.45
+            for k in keys:
+                x = (k.col + k.width * 0.5 - shift_x) * 0.28
+                y = (k.row - shift_y) * 0.55
+                v1 = math.sin(x + t) + math.cos(y - t * 0.7)
+                v2 = math.sin((x - y) * 0.7 + t * 1.1)
+                mix_v = 0.5 + 0.5 * math.sin((v1 + v2) * 0.9)
+                rgb = sample_palette(pal, mix_v, cyclic=False)
+                k.set_rgb(*_scale_rgb(rgb, br * (0.4 + 0.6 * mix_v)))
+
+        elif eff == "plasma":
+            t = t_dir * 1.3
+            for k in keys:
+                x = (k.col + k.width * 0.5 - shift_x) * 0.25
+                y = (k.row - shift_y) * 0.4
+                v = (
+                    math.sin(x + t)
+                    + math.sin(y - t * 0.8)
+                    + math.sin((x + y) * 0.7 + t * 0.6)
+                    + math.sin(math.hypot(x - 2.5, y - 1.2) - t)
+                ) * 0.25
+                hue = (0.5 + 0.5 * v + t_dir * 0.08) % 1.0
+                k.set_rgb(*_hsv_to_rgb255(hue, 0.95, br))
+
+        elif eff == "ocean_tide":
+            t = t_dir * 0.9
+            for k in keys:
+                x = (k.col + k.width * 0.5 - shift_x) / max(1.0, self._desk_width)
+                wave = 0.5 + 0.5 * math.sin(x * math.tau * 1.3 - t + (k.row - shift_y) * 0.25)
+                if wave > 0.86:
+                    foam = (wave - 0.86) / 0.14
+                    rgb = _lerp_rgb(pal[-1], (235, 250, 255), foam * 0.75)
+                else:
+                    rgb = sample_palette(pal, wave / 0.86, cyclic=False)
+                k.set_rgb(*_scale_rgb(rgb, br * (0.35 + 0.65 * wave)))
+
+        elif eff == "sunset":
+            t = t_dir * 0.35
+            for k in keys:
+                y_norm = max(0.0, min(1.0, (k.row - shift_y + 0.3 * math.sin((k.col - shift_x) * 0.25 + t)) / 5.0))
+                rgb = sample_palette(pal, y_norm, cyclic=False)
+                k.set_rgb(*_scale_rgb(rgb, br))
+
+        elif eff == "meteor_shower":
+            span = max(18.0, self._desk_width) + 8.0
+            head1 = (t_dir * 11.0 + shift_x) % span - 4.0
+            head2 = (t_dir * 11.0 + shift_x + span * 0.5) % span - 4.0
+            for k in keys:
+                kx = k.col + k.width * 0.5
+                glow = 0.0
+                for head in (head1, head2):
+                    d = (head - kx) if direction >= 0 else (kx - head)
+                    if 0.0 <= d <= 6.5:
+                        glow = max(glow, (1.0 - d / 6.5) ** 1.8)
+                base = _scale_rgb(c2, 0.08)
+                tail = _lerp_rgb(c1, (255, 255, 255), glow * 0.55)
+                beam = _scale_rgb(tail, glow)
+                rgb = (
+                    min(255, base[0] + beam[0]),
+                    min(255, base[1] + beam[1]),
+                    min(255, base[2] + beam[2]),
+                )
+                k.set_rgb(*_scale_rgb(rgb, br))
+
+        elif eff == "heartbeat":
+            cycle = (elapsed * spd * 0.85) % 1.0
+            beat1 = math.exp(-((cycle - 0.16) / 0.065) ** 2)
+            beat2 = 0.72 * math.exp(-((cycle - 0.33) / 0.075) ** 2)
+            pulse = min(1.0, max(beat1, beat2))
+            rgb = _lerp_rgb(_scale_rgb(c2, 0.18), c1, pulse)
+            col = _scale_rgb(rgb, br * (0.35 + 0.65 * pulse))
+            for k in keys:
+                k.set_rgb(*col)

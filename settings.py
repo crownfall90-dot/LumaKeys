@@ -14,15 +14,23 @@ CONFIG_PATH = DATA_DIR / "settings.json"
 
 DEFAULT_LIGHT = {
     "kind": "software", "effect": "rainbow_wave", "brightness": 1.0, "speed": 1.0,
+    "offset_x": 0.0, "offset_y": 0.0, "direction": 1,
     "color1": [124, 92, 255], "color2": [0, 229, 255],
+    "palette": [[124, 92, 255], [0, 229, 255]],
     "mode": 2, "hw_brightness": 4, "hw_speed": 3, "hw_color": [124, 92, 255],
     "rainbow": True, "keys": {}, "disabled": False,
 }
 
 _PALETTE_FIELDS = {
-    "software": ("effect", ("color1", "color2")),
+    "software": ("effect", ("color1", "color2", "palette")),
     "hardware": ("mode", ("hw_color", "rainbow")),
 }
+
+
+def _clone_value(val):
+    if isinstance(val, (list, tuple)):
+        return [list(item) if isinstance(item, (list, tuple)) else item for item in val]
+    return val
 
 
 def remember_effect_palette(light):
@@ -32,7 +40,7 @@ def remember_effect_palette(light):
     selector, fields = info
     name = f"{light['kind']}:{light[selector]}"
     light.setdefault("effect_palettes", {})[name] = {
-        field: list(light[field]) if isinstance(light[field], (list, tuple)) else light[field]
+        field: _clone_value(light.get(field, DEFAULT_LIGHT[field]))
         for field in fields
     }
 
@@ -49,8 +57,10 @@ def select_effect_palette(light, setting, value):
     name = f"{light['kind']}:{light[selector]}"
     saved = light.get("effect_palettes", {}).get(name, {})
     for field in fields:
-        color = saved.get(field, DEFAULT_LIGHT[field])
-        light[field] = list(color) if isinstance(color, (list, tuple)) else color
+        if field == "palette" and "palette" not in saved:
+            light["palette"] = [list(light["color1"]), list(light["color2"])]
+        else:
+            light[field] = _clone_value(saved.get(field, DEFAULT_LIGHT[field]))
 
 
 def read_object(path):

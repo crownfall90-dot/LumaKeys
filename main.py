@@ -1,10 +1,12 @@
 """LumaKeys desktop application."""
 from __future__ import annotations
 
+import colorsys
 import ctypes
 from ctypes import wintypes
 from pathlib import Path
 from queue import Empty, SimpleQueue
+import random
 import sys
 from threading import Thread
 import tkinter as tk
@@ -14,7 +16,7 @@ import webbrowser
 from autostart import is_autostart_enabled, set_autostart
 from boot_restore import desktop_control, restore_before_sign_in
 from color_picker import ColorPickerDialog
-from controls import ChoiceButton, DeviceCard, EffectTile, PillButton, Slider, ThemeTile
+from controls import ChoiceButton, ColorDot, DeviceCard, EffectTile, PillButton, Slider, ThemeTile, smooth_circle_image
 from drivers import discover_visible_devices
 from drivers.base import DeviceCandidate, KeyDef
 from drivers.dark_project_kd87a import build_kd87a_keymap
@@ -142,7 +144,8 @@ class LumaKeys(tk.Tk):
         top.pack(fill="x", padx=32, pady=(20, 14))
         logo = tk.Canvas(top, width=37, height=37, bg=pal.bg_main, highlightthickness=0)
         logo.pack(side="left", padx=(0, 10))
-        logo.create_oval(1, 1, 36, 36, fill="#a992ff", outline="")
+        self._logo_img = smooth_circle_image(35, "#a992ff", pal.bg_main)
+        logo.create_image(18.5, 18.5, image=self._logo_img)
         logo.create_line(11, 12, 11, 25, 24, 25, fill="#201638", width=3, capstyle=tk.ROUND, joinstyle=tk.ROUND)
         logo.create_line(25, 10, 25, 19, fill="#201638", width=2, capstyle=tk.ROUND)
         logo.create_line(20.5, 14.5, 29.5, 14.5, fill="#201638", width=2, capstyle=tk.ROUND)
@@ -235,8 +238,7 @@ class LumaKeys(tk.Tk):
         return "break"
 
     def _color_dot(self, parent, color, command):
-        dot = self._button(parent, "", command, tint=hex_color(color))
-        dot.configure(width=24, height=25)
+        dot = ColorDot(parent, hex_color(color), command, self.palette, size=24)
         dot.pack(side="left", padx=2)
 
     def _lighting_page(self):
@@ -341,36 +343,92 @@ class LumaKeys(tk.Tk):
         grid = tk.Frame(parent, bg=pal.bg_card)
         grid.pack(fill="x", padx=10, pady=(0, 5))
         modes = self._available_effects()
-        columns = min(5, max(1, len(modes)))
+        columns = 6 if len(modes) > 15 else min(5, max(1, len(modes)))
         for column in range(columns):
             grid.grid_columnconfigure(column, weight=1, uniform="effects")
         for index, (value, title) in enumerate(modes.items()):
             row, column = divmod(index, columns)
             tile = EffectTile(grid, title, lambda v=value: self._change(key, v),
                               pal, lambda: self.motion, primary=value == self.light[key])
+            tile.configure(height=30)
             tile.grid(row=row, column=column, sticky="ew", padx=2, pady=2)
             self.effect_tiles[value] = tile
+
+    def _software_palette(self):
+        pal = self.light.get("palette")
+        if not isinstance(pal, list) or len(pal) < 2:
+            pal = [list(self.light.get("color1", [124, 92, 255])),
+                   list(self.light.get("color2", [0, 229, 255]))]
+        pal = [list(c[:3]) for c in pal[:7]]
+        self.light["palette"] = pal
+        self.light["color1"] = list(pal[0])
+        self.light["color2"] = list(pal[1])
+        return pal
+
+    def _get_slot_color(self, key):
+        if key == "brush":
+            return self.brush
+        if key.startswith("pal:"):
+            idx = int(key.split(":", 1)[1])
+            pal = self._software_palette()
+            return rgb(pal[idx] if 0 <= idx < len(pal) else pal[0])
+        return rgb(self.light[key])
+
+    def _set_slot_color(self, key, color):
+        c_list = list(color)
+        if key.startswith("pal:"):
+            idx = int(key.split(":", 1)[1])
+            pal = self._software_palette()
+            if 0 <= idx < len(pal):
+                pal[idx] = c_list
+                if idx == 0:
+                    self.light["color1"] = list(c_list)
+                elif idx == 1:
+                    self.light["color2"] = list(c_list)
+        else:
+            self.light[key] = c_list
 
     def _palette_strip(self, parent, kind, quick_colors):
         pal = self.palette
         strip = tk.Frame(parent, bg=pal.bg_card)
         strip.pack(fill="x", padx=12, pady=(2, 4))
-        self._label(strip, "Палитра", 9, muted=True).pack(side="left", padx=(0, 8))
-        colors = ("hw_color",) if kind == "hardware" else ("color1", "color2")
+        self._label(strip, "Палитра", 9, muted=True).pack(side="left", padx=(0, 6))
+        if kind == "hardware":
+            colors = ("hw_color",)
+        else:
+            sw_pal = self._software_palette()
+            colors = tuple(f"pal:{i}" for i in range(len(sw_pal)))
         if self.palette_slot not in colors:
             self.palette_slot = colors[0]
         for number, key in enumerate(colors, 1):
-            label = f"Цвет {number}" if len(colors) == 2 else "Цвет"
+            label = str(number) if len(colors) > 2 else (f"Цвет {number}" if len(colors) == 2 else "Цвет")
             chip = self._button(strip, label, lambda k=key: self._select_palette_slot(k),
-                                primary=key == self.palette_slot, tint=hex_color(self.light[key]))
-            chip.configure(height=30)
+                                primary=key == self.palette_slot, tint=hex_color(self._get_slot_color(key)))
+            chip.configure(height=28, width=38 if len(colors) > 2 else 78)
             chip.pack(side="left", padx=(0, 3))
             self.color_buttons[key] = chip
+        if kind == "software":
+            if len(colors) < 7:
+                add_btn = self._button(strip, "+", self._add_palette_color)
+                add_btn.configure(height=28, width=28)
+                add_btn.pack(side="left", padx=(0, 2))
+            if len(colors) > 2:
+                rem_btn = self._button(strip, "−", self._remove_palette_color)
+                rem_btn.configure(height=28, width=28)
+                rem_btn.pack(side="left", padx=(0, 4))
         for color in quick_colors:
             self._color_dot(strip, color, lambda c=color: self._quick_color(self.palette_slot, c))
-        custom = self._button(strip, "Свой цвет", lambda: self._choose_color(self.palette_slot))
-        custom.configure(height=30)
-        custom.pack(side="left", padx=(6, 0))
+        custom = self._button(strip, "Свой", lambda: self._choose_color(self.palette_slot))
+        custom.configure(height=28, width=56)
+        custom.pack(side="left", padx=(4, 0))
+        if kind == "software":
+            rnd = self._button(strip, "🎲", self._random_palette)
+            rnd.configure(height=28, width=34)
+            rnd.pack(side="left", padx=(3, 0))
+            dir_lbl = "⇄ →" if self.light.get("direction", 1) >= 0 else "⇄ ←"
+            self.dir_button = self._button(strip, dir_lbl, self._toggle_direction)
+            self.dir_button.configure(height=28, width=48)
+            self.dir_button.pack(side="right")
         if kind == "hardware" and self.kb.supports_rainbow_flag:
             self.rainbow_button = self._button(
                 strip, "Спектр", lambda: self._change("rainbow", not self.light["rainbow"]),
@@ -385,19 +443,82 @@ class LumaKeys(tk.Tk):
             self._scale(sliders, "Скорость", "hw_speed", 1, self.kb.max_speed, 1)
         else:
             self._scale(sliders, "Яркость", "brightness", 0, 1, .01)
-            self._scale(sliders, "Скорость", "speed", .2, 3.5, .05)
+            self._scale(sliders, "Скорость", "speed", .1, 4.0, .05)
+            sliders2 = tk.Frame(parent, bg=pal.bg_card)
+            sliders2.pack(fill="x", padx=12, pady=(0, 6))
+            self._scale(sliders2, "Сдвиг ↔", "offset_x", -1.0, 1.0, .05)
+            self._scale(sliders2, "Сдвиг ↕", "offset_y", -1.0, 1.0, .05)
 
     def _select_palette_slot(self, key):
         self.palette_slot = key
         for color_key, widget in self.color_buttons.items():
             widget.set_primary(color_key == key)
 
+    def _add_palette_color(self):
+        pal = self._software_palette()
+        if len(pal) >= 7:
+            return
+        hue = (len(pal) * 0.6180339887 + random.random() * 0.15) % 1.0
+        new_c = [int(v * 255) for v in colorsys.hsv_to_rgb(hue, 0.9, 1.0)]
+        pal.append(new_c)
+        self.palette_slot = f"pal:{len(pal) - 1}"
+        remember_effect_palette(self.light)
+        self._page()
+        self._schedule_apply(16)
+        self._schedule_save()
+
+    def _remove_palette_color(self):
+        pal = self._software_palette()
+        if len(pal) <= 2:
+            return
+        pal.pop()
+        if self.palette_slot.startswith("pal:"):
+            idx = int(self.palette_slot.split(":", 1)[1])
+            if idx >= len(pal):
+                self.palette_slot = f"pal:{len(pal) - 1}"
+        remember_effect_palette(self.light)
+        self._page()
+        self._schedule_apply(16)
+        self._schedule_save()
+
+    def _toggle_direction(self):
+        cur = self.light.get("direction", 1)
+        new_dir = -1 if cur >= 0 else 1
+        self.light["direction"] = new_dir
+        if hasattr(self, "dir_button") and self.dir_button.winfo_exists():
+            self.dir_button.set_primary(new_dir < 0, "⇄ →" if new_dir >= 0 else "⇄ ←")
+        self._schedule_apply(16)
+        self._schedule_save()
+
+    def _random_palette(self):
+        pal = self._software_palette()
+        base_h = random.random()
+        step = 1.0 / max(2, len(pal))
+        for i in range(len(pal)):
+            h = (base_h + i * step + random.uniform(-0.04, 0.04)) % 1.0
+            c = [int(v * 255) for v in colorsys.hsv_to_rgb(h, random.uniform(0.78, 1.0), 1.0)]
+            pal[i] = c
+            key = f"pal:{i}"
+            if key in self.color_buttons:
+                self.color_buttons[key].set_tint(hex_color(c))
+        self.light["color1"] = list(pal[0])
+        self.light["color2"] = list(pal[1])
+        self.light["disabled"] = False
+        remember_effect_palette(self.light)
+        self._schedule_apply(16)
+        self._schedule_save()
+
     def _sync_effect_controls(self, value):
+        if self.light.get("kind") == "software":
+            sw_pal = self._software_palette()
+            expected_keys = {f"pal:{i}" for i in range(len(sw_pal))}
+            if set(self.color_buttons.keys()) != expected_keys:
+                self._page()
+                return
         for effect, tile in self.effect_tiles.items():
             tile.set_primary(effect == value)
         for key, button in self.color_buttons.items():
-            if key in self.light:
-                button.set_tint(hex_color(self.light[key]))
+            button.set_tint(hex_color(self._get_slot_color(key)))
         if self.rainbow_button:
             self.rainbow_button.set_primary(self.light["rainbow"])
 
@@ -411,10 +532,12 @@ class LumaKeys(tk.Tk):
                 return f"{value:.0%}"
             if key == "speed":
                 return f"{value:.1f}×"
+            if key in ("offset_x", "offset_y"):
+                return "Центр" if abs(value) < 0.03 else f"{value:+.0%}"
             if key == "hw_brightness":
                 return "Выкл" if value == 1 else f"{round((value-1)/(high-1)*100)}%"
             return str(value)
-        Slider(section, pal, low, high, step, self.light[key],
+        Slider(section, pal, low, high, step, self.light.get(key, 0.0),
                lambda value: self._change(key, value), display).pack(fill="x")
 
     def _settings_page(self):
@@ -515,7 +638,7 @@ class LumaKeys(tk.Tk):
         self._change("kind", value, rebuild=True)
 
     def _choose_color(self, key):
-        val = self.brush if key == "brush" else rgb(self.light[key])
+        val = self._get_slot_color(key)
         selected_light = self.light
 
         def preview_color(color):
@@ -529,7 +652,7 @@ class LumaKeys(tk.Tk):
                     self._sync_power_button()
                     self._apply_lights()
             else:
-                self.light[key] = list(color)
+                self._set_slot_color(key, color)
                 self.light["disabled"] = False
                 self._sync_power_button()
                 if key in self.color_buttons:
@@ -539,7 +662,7 @@ class LumaKeys(tk.Tk):
         def save_preview(color):
             if self.light is not selected_light:
                 return
-            current = self.brush if key == "brush" else rgb(self.light[key])
+            current = self._get_slot_color(key)
             if current == color:
                 return
             preview_color(color)
@@ -555,7 +678,7 @@ class LumaKeys(tk.Tk):
                           accent="#7355cb", accent_hover="#876bdd", icon_path=str(ICON), auto_save=True)
 
     def _quick_color(self, key, color):
-        self.light[key] = list(color)
+        self._set_slot_color(key, color)
         self.light["disabled"] = False
         self._sync_power_button()
         if key in self.color_buttons:
@@ -676,8 +799,15 @@ class LumaKeys(tk.Tk):
         light = self.light
         kind = light["kind"]
         if kind == "software" and not light["disabled"]:
-            self.engine.configure(light["effect"], light["speed"], light["brightness"],
-                                  rgb(light["color1"]), rgb(light["color2"]))
+            sw_pal = [rgb(c) for c in self._software_palette()]
+            self.engine.configure(
+                light["effect"], light["speed"], light["brightness"],
+                sw_pal[0], sw_pal[1],
+                offset_x=light.get("offset_x", 0.0),
+                offset_y=light.get("offset_y", 0.0),
+                direction=light.get("direction", 1),
+                palette=sw_pal,
+            )
             self.applied = self.engine.start()
         else:
             was_running = self.engine.running
@@ -1138,7 +1268,7 @@ class LumaKeys(tk.Tk):
         if self.closing:
             return
         self.closing = True
-        self._flush_light_changes()
+        self._flush_light_changes(apply=True)
         if self.engine:
             self.engine.stop()
             self.kb.disconnect()

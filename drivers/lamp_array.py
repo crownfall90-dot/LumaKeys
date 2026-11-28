@@ -93,10 +93,6 @@ class LampArrayDriver(BaseKeyboardDriver):
     def disconnect(self) -> None:
         if self.device is not None:
             try:
-                self.device.send_feature_report(bytes([_REPORT_AUTONOMOUS, 0x01]))
-            except OSError:
-                pass
-            try:
                 self.device.close()
             except OSError:
                 pass
