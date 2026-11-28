@@ -53,11 +53,13 @@ class ColorPickerDialog(tk.Toplevel):
         palette: Optional[ThemePalette] = None,
         accent: str = "#7C5CFF",
         accent_hover: str = "#9278FF",
+        auto_save: bool = False,
     ) -> None:
         super().__init__(parent)
         self.pal = palette or THEMES["glass"]
         self.accent = accent
         self.accent_hover = accent_hover
+        self.auto_save = auto_save
 
         self.title(title)
         self.resizable(False, False)
@@ -90,7 +92,7 @@ class ColorPickerDialog(tk.Toplevel):
         self._render_sv_box()
         self._update_controls_from_hsv(preview=False)
 
-        self.protocol("WM_DELETE_WINDOW", self._cancel)
+        self.protocol("WM_DELETE_WINDOW", self._apply if self.auto_save else self._cancel)
         self._center_over_parent(parent)
         apply_window_backdrop(self, is_dark=self.pal.is_dark, use_glass=self.pal.use_glass)
         if self.pal.alpha < 1.0:
@@ -99,7 +101,8 @@ class ColorPickerDialog(tk.Toplevel):
             except Exception:
                 pass
 
-        self._emit_preview(force=True)
+        if not self.auto_save:
+            self._emit_preview(force=True)
 
     def _center_over_parent(self, parent: tk.Misc) -> None:
         self.update_idletasks()
@@ -232,11 +235,12 @@ class ColorPickerDialog(tk.Toplevel):
             pady=7,
             cursor="hand2",
         )
-        cancel_btn.pack(side=tk.RIGHT, padx=(8, 0))
+        if not self.auto_save:
+            cancel_btn.pack(side=tk.RIGHT, padx=(8, 0))
 
         apply_btn = tk.Button(
             btn_row,
-            text="Применить",
+            text="Готово" if self.auto_save else "Применить",
             command=self._apply,
             bg=self.accent,
             fg="#FFFFFF",

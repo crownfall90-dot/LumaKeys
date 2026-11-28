@@ -1,5 +1,5 @@
-#define MyAppName "LumaKeys"
-#define MyAppVersion "1.2.0"
+#define MyAppName "Luma"
+#define MyAppVersion "1.2.1"
 #define MyAppPublisher "crownfall90-dot"
 #define MyAppURL "https://github.com/crownfall90-dot/LumaKeys"
 #define MyAppExeName "LumaKeys.exe"
@@ -13,8 +13,9 @@ AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}/issues
 AppUpdatesURL={#MyAppURL}/releases
-DefaultDirName={localappdata}\Programs\{#MyAppName}
+DefaultDirName={localappdata}\Programs\LumaKeys
 DefaultGroupName={#MyAppName}
+UsePreviousGroup=no
 AllowNoIcons=yes
 LicenseFile=..\LICENSE
 OutputDir=..\dist

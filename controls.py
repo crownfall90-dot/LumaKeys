@@ -213,6 +213,18 @@ class Slider(tk.Canvas):
                          fill=self.palette.fg_muted, font=("Segoe UI", 9))
 
 
+class EffectTile(PillButton):
+    def __init__(self, parent, title, invoke, palette, motion, primary=False):
+        super().__init__(parent, title, invoke, palette, motion, primary=primary)
+        self.font.configure(size=9)
+        self.configure(width=90, height=40)
+
+    def _draw_title(self, w, h, offset):
+        self.create_text(w/2, h/2, text=self.title, width=max(25, w-14),
+                         justify="center", fill="#201739" if self.primary else self.palette.fg_text,
+                         font=self.font)
+
+
 _PAINT = {"keyboard": "#ae95ff", "mouse": "#71dbec", "gamepad": "#86eac1", "pc": "#ffc087"}
 
 

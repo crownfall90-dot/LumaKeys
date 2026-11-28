@@ -16,7 +16,7 @@ from drivers.ultimate2 import Ultimate2Driver, _build_packet, _crc16
 from drivers.viper_mini import ViperMiniDriver, _REPORT_SIZE, _report
 from effects import EffectEngine, SOFTWARE_EFFECTS
 from main import LumaKeys
-from settings import load_settings, save_settings
+from settings import DEFAULT_LIGHT, load_settings, remember_effect_palette, save_settings, select_effect_palette
 from updater import parse_version
 
 
@@ -40,6 +40,27 @@ class TestBackgroundLighting(unittest.TestCase):
                 app.tray.set_visible.assert_called_once_with(visible)
                 app.engine.stop.assert_not_called()
                 app.tray.stop.assert_not_called()
+
+    def test_palettes_remain_independent_across_effects_and_restart(self):
+        light = {**DEFAULT_LIGHT, "color1": [1, 2, 3]}
+        select_effect_palette(light, "effect", "breathing")
+        self.assertEqual(light["color1"], DEFAULT_LIGHT["color1"])
+        light["color1"] = [20, 45, 186]
+        light["color2"] = [55, 72, 89]
+        remember_effect_palette(light)
+        select_effect_palette(light, "kind", "hardware")
+        light["hw_color"] = [255, 120, 34]
+        light["rainbow"] = False
+        select_effect_palette(light, "kind", "software")
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "settings.json"
+            save_settings({"devices": {"desk:shared": light}}, path=path)
+            saved = load_settings(path=path)["devices"]["desk:shared"]
+        self.assertEqual((saved["color1"], saved["color2"]), ([20, 45, 186], [55, 72, 89]))
+        select_effect_palette(saved, "effect", DEFAULT_LIGHT["effect"])
+        self.assertEqual(saved["color1"], [1, 2, 3])
+        select_effect_palette(saved, "kind", "hardware")
+        self.assertEqual((saved["hw_color"], saved["rainbow"]), ([255, 120, 34], False))
 
 
 class _DummyDriver(BaseKeyboardDriver):

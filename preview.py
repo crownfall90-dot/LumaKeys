@@ -39,6 +39,33 @@ def rounded(canvas, x, y, x2, y2, radius, **options):
     )
 
 
+def _silhouette(canvas, x, y, w, h, contour, **options):
+    points = [value for u, v in contour for value in (x + u*w, y + v*h)]
+    return canvas.create_polygon(*points, smooth="raw", splinesteps=20, **options)
+
+
+_MOUSE_SHELL = (
+    (.50, .02), (.73, .02), (.91, .11), (.94, .31),
+    (.95, .45), (.84, .57), (.92, .69),
+    (1.02, .89), (.78, .99), (.50, .99),
+    (.23, .99), (-.02, .89), (.08, .69),
+    (.16, .57), (.05, .45), (.06, .31),
+    (.09, .11), (.27, .02), (.50, .02),
+)
+
+_PAD_SHELL = (
+    (.50, .10), (.58, .10), (.68, .06), (.78, .06),
+    (.91, .06), (.96, .23), (.99, .54),
+    (1.04, .83), (.94, .95), (.81, .88),
+    (.71, .82), (.68, .63), (.62, .62),
+    (.57, .62), (.44, .62), (.38, .62),
+    (.32, .63), (.30, .82), (.19, .88),
+    (.06, .95), (-.04, .83), (.01, .54),
+    (.04, .23), (.09, .06), (.22, .06),
+    (.32, .06), (.42, .10), (.50, .10),
+)
+
+
 class KeyboardPreview(tk.Canvas):
     def __init__(self, parent, app):
         super().__init__(parent, highlightthickness=0, height=284)
@@ -101,7 +128,8 @@ class KeyboardPreview(tk.Canvas):
             self._draw_pc_leds(w/2, 49, min(w-64, 520), h-71, keys, palette)
             return
         if role == "gamepad":
-            self._draw_gamepad(w/2, 54, min(280, (h-64)*1.45), h-78, keys, palette)
+            height = min(202, h-64)
+            self._draw_gamepad(w/2, max(44, (h-height)/2+13), min(366, height*1.78), height, keys, palette)
             return
         available_width = w
         if role in {"desk", "sync"}:
@@ -109,21 +137,23 @@ class KeyboardPreview(tk.Canvas):
             mouse_keys = getattr(self.app.kb, "mouse_keys", [])
             gamepad_keys = getattr(self.app.kb, "gamepad_keys", [])
             extra_keys = getattr(self.app.kb, "extra_keys", [])
-            if mouse_keys:
-                mouse_width = min(118, max(64, h*.33))
-                available_width -= mouse_width + 64
-                mouse_center = available_width + mouse_width / 2 + 12
-                self._draw_mouse(mouse_center, 63, mouse_width, h-97, mouse_keys, palette)
-            if gamepad_keys:
-                pad_width = min(150, max(96, h*.46))
-                available_width -= pad_width + 36
-                pad_center = available_width + pad_width / 2 + 10
-                self._draw_gamepad(pad_center, 74, pad_width, h-118, gamepad_keys, palette)
-            if extra_keys:
-                extra_width = min(136, max(84, h*.38))
-                available_width -= extra_width + 36
-                extra_center = available_width + extra_width / 2 + 10
-                self._draw_pc_leds(extra_center, 63, extra_width, h-97, extra_keys, palette)
+            devices = [
+                (mouse_keys, self._draw_mouse, min(112, h*.33), 68, min(h-85, 2.05*min(112, h*.33))),
+                (gamepad_keys, self._draw_gamepad, min(188, h*.57), 76, min(142, h*.48)),
+                (extra_keys, self._draw_pc_leds, min(128, h*.43), 72, min(177, h-112)),
+            ]
+            devices = [item for item in devices if item[0]]
+            spacing = 18
+            width = sum(item[2] + spacing for item in devices)
+            factor = min(1, (w*.51 if kb_keys else w-64) / max(1, width))
+            span = width * factor
+            available_width = w - span - 16 if kb_keys else 0
+            position = available_width + 4 if kb_keys else (w-span)/2
+            for zones, draw, dimension, minimum_top, height in devices:
+                dimension *= factor
+                height *= factor
+                draw(position+dimension/2, max(minimum_top, (h-height)/2+12), dimension, height, zones, palette)
+                position += dimension + spacing*factor
             keys = kb_keys
             if not keys:
                 return
@@ -135,14 +165,24 @@ class KeyboardPreview(tk.Canvas):
         top = 44 + (h-57-rows*unit) / 2
         if unit < 3:
             return
-        rounded(self, left-11, top-9, available_width-left+11, top+rows*unit+9, 14,
-                fill=palette.canvas_bg, outline=palette.border)
+        right = available_width-left
+        bottom = top+rows*unit
+        edge = hex_color(mix(channels(palette.border), channels(palette.fg_muted), .20))
+        rounded(self, left-15, top-8, right+15, bottom+17, 16, fill=palette.canvas_bg, outline="")
+        rounded(self, left-12, top-11, right+12, bottom+11, 14, fill=palette.bg_elev, outline=edge)
+        rounded(self, left-8, top-7, right+8, bottom+7, 11, fill=palette.canvas_bg, outline="")
+        self.create_line(left+8, top-8, right-8, top-8, fill=palette.bg_hover, width=1)
+        self.create_line(left+9, bottom+9, right-9, bottom+9, fill=palette.border, width=1)
         for key in keys:
             x, y = left + (key.col-offset) * unit, top + key.row * unit
-            box = (x+2, y+2, x+key.width*unit-2, y+unit-2)
-            rect = rounded(self, *box, min(7, unit*0.18), fill=palette.bg_elev, outline=palette.border)
-            mark = self.create_line(x+8, y+unit-6, x+min(key.width*unit-8, 22), y+unit-6,
-                                    fill=palette.border, width=1)
+            box = (x+2, y+2, x+key.width*unit-2, y+unit-3)
+            radius = min(7, unit*0.18)
+            if unit >= 15:
+                rounded(self, box[0], box[1]+2, box[2], box[3]+2, radius,
+                        fill=palette.bg_card, outline=palette.border)
+            rect = rounded(self, *box, radius, fill=palette.bg_elev, outline=palette.border)
+            mark = self.create_line(x+unit*.22, y+unit-6, x+min(key.width*unit-6, unit*.72), y+unit-6,
+                                    fill=palette.border, width=1, capstyle=tk.ROUND)
             if unit >= 16:
                 available = key.width*unit-8
                 label = key.name
@@ -159,18 +199,42 @@ class KeyboardPreview(tk.Canvas):
             return
         left, right = center-width/2, center+width/2
         bottom = top+height
-        rounded(self, left-6, top+5, right+6, bottom+8, width/2, fill=palette.canvas_bg, outline="")
-        rounded(self, left, top, right, bottom, width/2, fill=palette.bg_elev, outline=palette.border)
-        self.create_line(center, top+4, center, top+height*.35, fill=palette.border)
-        rounded(self, center-5, top+height*.13, center+5, top+height*.30, 5,
-                fill=palette.bg_hover, outline=palette.border)
+        edge = hex_color(mix(channels(palette.border), channels(palette.fg_muted), .24))
+        _silhouette(self, left-4, top+6, width+8, height+4, _MOUSE_SHELL,
+                    fill=palette.canvas_bg, outline="")
+        _silhouette(self, left, top, width, height, _MOUSE_SHELL,
+                    fill=palette.bg_elev, outline=edge)
+        _silhouette(self, left+width*.065, top+height*.024, width*.87, height*.91, _MOUSE_SHELL,
+                    fill=palette.bg_card, outline=palette.border)
+        split = top+height*.38
+        self.create_line(center, top+height*.035, center, split, fill=edge, width=1)
+        self.create_line(left+width*.15, split-height*.012, center, split,
+                         right-width*.15, split-height*.012, fill=edge, smooth=True, width=1)
+        wheel_w = max(3, width*.058)
+        rounded(self, center-wheel_w-2, top+height*.115, center+wheel_w+2, top+height*.285,
+                wheel_w, fill=palette.canvas_bg, outline=edge)
+        rounded(self, center-wheel_w, top+height*.134, center+wheel_w, top+height*.265,
+                wheel_w*.8, fill=palette.bg_hover, outline=palette.border)
+        for i in range(5):
+            y = top+height*(.158+i*.019)
+            self.create_line(center-wheel_w*.66, y, center+wheel_w*.66, y, fill=edge)
+        oval_y = top+height*.444
+        rounded(self, center-width*.052, oval_y-height*.015, center+width*.052, oval_y+height*.015,
+                5, fill=palette.canvas_bg, outline=palette.border)
+        for i in range(5):
+            y = top+height*(.56+i*.025)
+            for side in (-1, 1):
+                x = center + side*width*(.39+abs(i-2)*.005)
+                self.create_line(x, y, x-side*width*.039, y+height*.010, fill=palette.border)
         if len(keys) == 1:
             key = keys[0]
-            box = (left+12, bottom-height*.26, right-12, bottom-13)
-            shell = rounded(self, *box, width*.25, fill=palette.bg_elev, outline=palette.border)
-            line = self.create_line(left+width*.31, bottom-height*.14, right-width*.31,
-                                    bottom-height*.14, fill=palette.border, width=3, capstyle=tk.ROUND)
-            self.parts.append((key, box, shell, line))
+            box = (left+width*.16, bottom-height*.21, right-width*.16, bottom-height*.065)
+            underglow = rounded(self, *box, width*.20, fill=palette.bg_elev, outline=palette.border)
+            y = bottom-height*.116
+            line = self.create_line(left+width*.28, y-height*.012, center, y+height*.025,
+                                    right-width*.28, y-height*.012, fill=palette.border,
+                                    width=max(2, width*.035), capstyle=tk.ROUND, smooth=True)
+            self.parts.append((key, box, underglow, line))
             return
         columns = max(1, math.ceil(math.sqrt(len(keys))))
         rows = math.ceil(len(keys)/columns)
@@ -188,22 +252,52 @@ class KeyboardPreview(tk.Canvas):
     def _draw_gamepad(self, center, top, width, height, keys, palette):
         if height < 40 or not keys:
             return
-        left, right = center - width / 2, center + width / 2
-        bottom = top + height
-        rounded(self, left, top, right, bottom, min(38, width * 0.2),
-                fill=palette.bg_elev, outline=palette.border)
-        r = max(12, min(width * 0.17, height * 0.24))
-        positions = [
-            (center - width * 0.22, top + height * 0.44),
-            (center + width * 0.22, top + height * 0.56),
-        ]
-        for idx, key in enumerate(keys[:2]):
-            cx, cy = positions[idx]
-            box = (cx - r, cy - r, cx + r, cy + r)
-            ring = self.create_oval(*box, fill=palette.bg_hover, outline=palette.border, width=3)
-            cap = self.create_oval(cx - r * 0.52, cy - r * 0.52, cx + r * 0.52, cy + r * 0.52,
-                                   fill=palette.canvas_bg, outline=palette.border)
-            self.parts.append((key, box, ring, cap))
+        left = center-width/2
+        edge = hex_color(mix(channels(palette.border), channels(palette.fg_muted), .25))
+        _silhouette(self, left-3, top+5, width+6, height+3, _PAD_SHELL,
+                    fill=palette.canvas_bg, outline="")
+        for dx in (.14, .70):
+            rounded(self, left+width*dx, top, left+width*(dx+.16), top+height*.17,
+                    width*.04, fill=palette.canvas_bg, outline=edge)
+        _silhouette(self, left, top, width, height, _PAD_SHELL,
+                    fill=palette.bg_elev, outline=edge)
+        _silhouette(self, left+width*.027, top+height*.04, width*.946, height*.87, _PAD_SHELL,
+                    fill=palette.bg_card, outline=palette.border)
+        r = min(width*.105, height*.16)
+        for index, (x, y) in enumerate(((.28, .32), (.61, .49))):
+            cx, cy = left+width*x, top+height*y
+            box = (cx-r, cy-r, cx+r, cy+r)
+            outer = self.create_oval(*box, fill=palette.bg_hover, outline=palette.border, width=max(2, r*.17))
+            inner = self.create_oval(cx-r*.76, cy-r*.76, cx+r*.76, cy+r*.76,
+                                     fill=palette.canvas_bg, outline=edge)
+            self.create_oval(cx-r*.48, cy-r*.50, cx+r*.48, cy+r*.46, fill=palette.bg_elev, outline=palette.border)
+            self.create_arc(cx-r*.44, cy-r*.45, cx+r*.44, cy+r*.43,
+                            start=36, extent=120, style="arc", outline=edge)
+            if index < len(keys):
+                self.parts.append((keys[index], box, outer, inner))
+
+        dx, dy = left+width*.395, top+height*.495
+        d = r*.72
+        self.create_oval(dx-d, dy-d, dx+d, dy+d, fill=palette.canvas_bg, outline=palette.border)
+        v, t = d*.82, d*.25
+        self.create_polygon(dx-t, dy-v, dx+t, dy-v, dx+t, dy-t, dx+v, dy-t, dx+v, dy+t,
+                            dx+t, dy+t, dx+t, dy+v, dx-t, dy+v, dx-t, dy+t, dx-v, dy+t,
+                            dx-v, dy-t, dx-t, dy-t, fill=palette.bg_hover, outline=edge, joinstyle=tk.ROUND)
+        for name, x, y in (("Y", .77, .228), ("B", .835, .313), ("A", .77, .398), ("X", .705, .313)):
+            cx, cy = left+width*x, top+height*y
+            button = r*.34
+            self.create_oval(cx-button, cy-button, cx+button, cy+button, fill=palette.bg_hover, outline=edge)
+            if width >= 160:
+                self.create_text(cx, cy, text=name, fill=palette.fg_muted, font=("Segoe UI", 7))
+        for x in (.447, .552):
+            cx, cy = left+width*x, top+height*.26
+            rounded(self, cx-r*.30, cy-r*.12, cx+r*.30, cy+r*.12, r*.12,
+                    fill=palette.bg_hover, outline=edge)
+        for j in range(5):
+            y = top+height*(.64+j*.029)
+            for side in (-1, 1):
+                x = center + side*width*(.34+j*.006)
+                self.create_line(x-side*width*.013, y, x+side*width*.017, y+height*.006, fill=palette.border)
 
     def _draw_pc_leds(self, center, top, width, height, keys, palette):
         if height < 30 or not keys:

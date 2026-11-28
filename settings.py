@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import sys
 
-APP_NAME = "LumaKeys"
+APP_NAME = "Luma"
 APP_DIR = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
 RESOURCE_DIR = Path(getattr(sys, "_MEIPASS", APP_DIR))
 DATA_DIR = Path(os.environ.get("LOCALAPPDATA", APP_DIR)) / "LumaKeys"
@@ -18,6 +18,39 @@ DEFAULT_LIGHT = {
     "mode": 2, "hw_brightness": 4, "hw_speed": 3, "hw_color": [124, 92, 255],
     "rainbow": True, "keys": {}, "disabled": False,
 }
+
+_PALETTE_FIELDS = {
+    "software": ("effect", ("color1", "color2")),
+    "hardware": ("mode", ("hw_color", "rainbow")),
+}
+
+
+def remember_effect_palette(light):
+    info = _PALETTE_FIELDS.get(light["kind"])
+    if info is None:
+        return
+    selector, fields = info
+    name = f"{light['kind']}:{light[selector]}"
+    light.setdefault("effect_palettes", {})[name] = {
+        field: list(light[field]) if isinstance(light[field], (list, tuple)) else light[field]
+        for field in fields
+    }
+
+
+def select_effect_palette(light, setting, value):
+    if light[setting] == value:
+        return
+    remember_effect_palette(light)
+    light[setting] = value
+    info = _PALETTE_FIELDS.get(light["kind"])
+    if info is None:
+        return
+    selector, fields = info
+    name = f"{light['kind']}:{light[selector]}"
+    saved = light.get("effect_palettes", {}).get(name, {})
+    for field in fields:
+        color = saved.get(field, DEFAULT_LIGHT[field])
+        light[field] = list(color) if isinstance(color, (list, tuple)) else color
 
 
 def read_object(path):
