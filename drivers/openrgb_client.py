@@ -1,4 +1,4 @@
-"""OpenRGB localhost SDK client for keyboards with direct LED control."""
+"""OpenRGB localhost SDK client for keyboards and mice with direct LED control."""
 from __future__ import annotations
 
 import hashlib
@@ -13,6 +13,7 @@ _COUNT, _DATA, _CLIENT_NAME = 0, 1, 50
 _UPDATE_LEDS, _CUSTOM_MODE = 1050, 1100
 _PROTOCOL = 3
 _KEYBOARD = 5
+_MOUSE = 6
 
 
 def _read(sock, size):
@@ -172,7 +173,7 @@ class OpenRGBDriver(BaseKeyboardDriver):
         return self._write(_UPDATE_LEDS, struct.pack("<IH", 6 + len(colors), len(self.keys)) + colors)
 
 
-def discover_openrgb_keyboards():
+def discover_openrgb_devices():
     found = []
     identities = {}
     try:
@@ -186,7 +187,7 @@ def discover_openrgb_keyboards():
                         _receive(sock, index, _DATA))
                 except (ValueError, struct.error):
                     continue
-                if device_type != _KEYBOARD or not direct or not names:
+                if device_type not in {_KEYBOARD, _MOUSE} or not direct or not names:
                     continue
                 digest = hashlib.sha256(repr((name, identity)).encode()).hexdigest()[:24]
                 ordinal = identities.get(digest, 0)
@@ -195,6 +196,7 @@ def discover_openrgb_keyboards():
                     f"openrgb:{digest}:{ordinal}", f"{name} · OpenRGB", f"{len(names)} LED · OpenRGB SDK",
                     lambda i=index, n=name, keys=names, p=positions: OpenRGBDriver(i, n, keys, p),
                     connection_key=index,
+                    role="mouse" if device_type == _MOUSE else "keyboard",
                 ))
     except (OSError, ValueError, struct.error):
         pass

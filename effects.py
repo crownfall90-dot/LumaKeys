@@ -19,6 +19,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 from drivers.base import BaseKeyboardDriver, RGB
 
 SOFTWARE_EFFECTS: List[Tuple[str, str]] = [
+    ("desk_wave", "Световой мост"),
     ("rainbow_wave", "Радужная волна"),
     ("confetti", "Конфетти"),
     ("reactive_ripple", "Реактивная волна (нажатия)"),
@@ -193,6 +194,7 @@ class EffectEngine:
 
     def _init_key_buffers(self) -> None:
         n = max(1, len(self.kb.keys))
+        self._desk_width = max((key.col + key.width for key in self.kb.keys), default=1)
         self._sparkle_levels: List[float] = [0.0] * n
         self._sparkle_colors: List[RGB] = [(255, 255, 255)] * n
         self._confetti_levels: List[float] = [0.0] * n
@@ -299,6 +301,14 @@ class EffectEngine:
             for k in keys:
                 k.set_rgb(*col)
 
+        elif eff == "desk_wave":
+            phase = (elapsed * spd * 0.32) % 1.0
+            for key in keys:
+                x = (key.col + key.width/2) / self._desk_width
+                sweep = 0.5 + 0.5 * math.cos((x-phase) * math.tau)
+                color = _lerp_rgb(c1, c2, sweep**2)
+                key.set_rgb(*_scale_rgb(color, br*(0.35 + 0.65*sweep)))
+
         elif eff == "rainbow_wave":
             phase = elapsed * spd * 0.25
             for k in keys:
@@ -328,7 +338,8 @@ class EffectEngine:
                 k.set_rgb(*_hsv_to_rgb255(hue, 1.0, br))
 
         elif eff == "knight_rider":
-            pos = 9.0 + 9.0 * math.sin(elapsed * spd * 2.2)
+            half = max(9.0, self._desk_width * 0.5)
+            pos = half + half * math.sin(elapsed * spd * 2.2)
             for k in keys:
                 kx = k.col + k.width * 0.5
                 dist = abs(kx - pos)
@@ -353,8 +364,9 @@ class EffectEngine:
             left_on = phase < 1.0
             sub = (phase % 1.0)
             flash = 1.0 if (sub < 0.22 or (0.35 < sub < 0.57)) else 0.12
+            mid = max(9.0, self._desk_width * 0.5)
             for k in keys:
-                is_left = (k.col + k.width * 0.5) < 9.0
+                is_left = (k.col + k.width * 0.5) < mid
                 if is_left:
                     col = _scale_rgb(c1, (flash if left_on else 0.08) * br)
                 else:
@@ -488,7 +500,8 @@ class EffectEngine:
                 )
 
         elif eff == "cyber_rain":
-            for col_idx in range(19):
+            col_count = max(19, int(math.ceil(self._desk_width)) + 1)
+            for col_idx in range(col_count):
                 if col_idx not in self._rain_drops:
                     if random.random() < dt * 1.4 * spd:
                         self._rain_drops[col_idx] = -0.5

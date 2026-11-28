@@ -6,8 +6,7 @@ import msvcrt
 from pathlib import Path
 import time
 
-from drivers import discover_usb_keyboards
-from drivers.openrgb_client import discover_openrgb_keyboards
+from drivers import discover_devices, discover_usb_keyboards
 from effects import EffectEngine
 from settings import DEFAULT_LIGHT, read_object, rgb
 from tray import PowerRequests, TrayIcon
@@ -78,7 +77,7 @@ def restore_before_sign_in(config_path: Path):
     saved = data.get("devices", {}).get(selected)
     if not data.get("autostart", True) or not saved:
         return
-    discover = discover_openrgb_keyboards if selected.startswith("openrgb:") else discover_usb_keyboards
+    discover = discover_usb_keyboards if selected.startswith(("dp_kd87a:", "qmk_via:")) else discover_devices
     light = {**DEFAULT_LIGHT, **saved}
     folder = config_path.parent
     with _lock(folder / "boot.lock") as boot:

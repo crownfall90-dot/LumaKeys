@@ -15,7 +15,7 @@ from autostart import is_autostart_enabled, set_autostart
 from boot_restore import desktop_control, restore_before_sign_in
 from color_picker import ColorPickerDialog
 from controls import PillButton, Slider
-from drivers import discover_keyboards
+from drivers import discover_devices
 from drivers.dark_project_kd87a import build_kd87a_keymap
 from effects import EffectEngine, SOFTWARE_EFFECTS
 from preview import KeyboardPreview, hex_color
@@ -46,6 +46,8 @@ class LumaKeys(tk.Tk):
         self.candidate = None
         self.candidates = []
         self.kb = self.engine = None
+        self.mouse = None
+        self.mouse_dpi = None
         self.demo_keys = build_kd87a_keymap()
         self.light = DEFAULT_LIGHT.copy()
         self.brush = (162, 136, 255)
@@ -127,7 +129,7 @@ class LumaKeys(tk.Tk):
                            self._navigate)
         nav.pack(side="right")
         if self.page == "lighting":
-            self.device_combo = self._combo(top, {}, None, self._pick_device, width=29)
+            self.device_combo = self._combo(top, {}, None, self._pick_device, width=35)
             self.device_combo.pack(side="right", padx=(0, 14))
             self._update_devices()
         self.stage = tk.Frame(self, bg=pal.bg_main)
@@ -168,7 +170,8 @@ class LumaKeys(tk.Tk):
         panel = self.body
         line = tk.Frame(panel, bg=panel.cget("bg"))
         line.pack(fill="x", pady=(0, 13))
-        self._label(line, "Подсветка", 27, weight="bold").pack(side="left")
+        heading = {"mouse": "Подсветка мыши", "desk": "Синхронизация"}.get(self.device_role, "Подсветка")
+        self._label(line, heading, 27, weight="bold").pack(side="left")
         power = self._button(line, "⏻  Включить" if self.light["disabled"] else "⏻  Выключить",
                              self._toggle_lights, primary=self.light["disabled"])
         power.pack(side="right", pady=8)
@@ -187,7 +190,7 @@ class LumaKeys(tk.Tk):
         self._combo(left, {k: KINDS[k] for k in choices}, self.light["kind"], self._pick_kind, 24).pack(fill="x")
         kind = self.light["kind"]
         if kind == "perkey":
-            self._label(right, "Палитра клавиш", 9, muted=True).pack(fill="x", pady=(0, 4))
+            self._label(right, "Палитра зон", 9, muted=True).pack(fill="x", pady=(0, 4))
             row = tk.Frame(right, bg=pal.bg_card)
             row.pack(fill="x")
             self._button(row, "Кисть", lambda: self._choose_color("brush")).pack(side="left", padx=(0, 6))
@@ -264,10 +267,22 @@ class LumaKeys(tk.Tk):
         for title, description, state, callback in toggles:
             row = setting(title, description)
             PillButton(row, title, callback, pal, lambda: self.motion, switch=state).pack(side="right")
-        row = setting("Устройства", "Dark Project KD87A, совместимые VIA и клавиатуры с Direct RGB в OpenRGB")
+        row = setting("Устройства", "Клавиатуры KD87A и VIA, Viper Mini и устройства OpenRGB")
         self._button(row, "Найти", self._scan).pack(side="right", padx=(8, 0))
         self._button(row, "OpenRGB ↗", lambda: webbrowser.open("https://openrgb.org/")).pack(side="right")
+        if self.mouse is not None and self.mouse_dpi:
+            row = setting("Чувствительность мыши", self.mouse.device_name)
+            values = sorted({self.mouse_dpi, *self.mouse.dpi_presets})
+            self._combo(row, {value: f"{value} DPI" for value in values}, self.mouse_dpi,
+                        self._change_dpi, 20).pack(side="right")
         self._button(self.body, "Выйти из приложения", self._quit).pack(anchor="w", pady=(18, 0))
+
+    def _change_dpi(self, value):
+        if self.mouse and self.mouse.set_dpi(value):
+            self.mouse_dpi = value
+        else:
+            messagebox.showerror(APP_NAME, "Мышь не подтвердила изменение DPI.", parent=self)
+            self._page()
 
     def _theme(self, value):
         self.palette = THEMES[value]
@@ -301,6 +316,8 @@ class LumaKeys(tk.Tk):
     def _available_effects(self):
         if self.light["kind"] == "hardware":
             return {mode.mode_id: mode.name for mode in self.kb.hardware_modes}
+        if self.device_role == "mouse":
+            return {key: name for key, name in EFFECTS.items() if key != "reactive_ripple"}
         return EFFECTS
 
     def _pick_kind(self, value):
@@ -416,7 +433,7 @@ class LumaKeys(tk.Tk):
         self.scan_active = True
         def discover():
             try:
-                self.messages.put(("devices", discover_keyboards()))
+                self.messages.put(("devices", discover_devices()))
             except (OSError, ValueError):
                 self.messages.put(("devices", None))
         Thread(target=discover, daemon=True).start()
@@ -478,7 +495,7 @@ class LumaKeys(tk.Tk):
         index = next((i for i, item in enumerate(candidates) if self.candidate and
                       item.driver_id == self.candidate.driver_id), None)
         if index is None:
-            combo.set(self.candidate.display_name if self.candidate else "Выберите клавиатуру" if names else "Нет устройства")
+            combo.set(self.candidate.display_name if self.candidate else "Выберите устройство" if names else "Нет устройства")
         else:
             combo.current(index)
         combo.bind("<<ComboboxSelected>>", lambda _: self._pick_device(combo.current()))
@@ -498,12 +515,16 @@ class LumaKeys(tk.Tk):
             self.kb.disconnect()
         self.candidate = candidate
         self.kb = candidate.driver_factory()
+        pointer = self.kb if candidate.role == "mouse" else getattr(self.kb, "mouse", None)
+        self.mouse = pointer if hasattr(pointer, "get_dpi") else None
         self.engine = EffectEngine(self.kb)
         self.applied = self.manual_mode = False
         saved = self.devices.get(candidate.driver_id)
         self.light = {**DEFAULT_LIGHT, "keys": {}, **(saved or {})}
         if saved is None and candidate.driver_id.startswith("dp_kd87a:"):
             self._migrate_kd87a()
+        if saved is None and candidate.role == "desk":
+            self.light.update(effect="desk_wave", color1=[90, 57, 255], color2=[0, 242, 199])
         choices = self._supported_kinds()
         if self.light["kind"] not in choices:
             self.light["kind"] = choices[0]
@@ -511,15 +532,16 @@ class LumaKeys(tk.Tk):
             ids = [mode.mode_id for mode in self.kb.hardware_modes]
             if self.light["mode"] not in ids:
                 self.light["mode"] = ids[0]
-        if self.light["effect"] not in EFFECTS:
+        if self.light["kind"] == "software" and self.light["effect"] not in self._available_effects():
             self.light["effect"] = DEFAULT_LIGHT["effect"]
         changed_device = self.config_data.get("selected") != candidate.driver_id
         self.config_data["selected"] = candidate.driver_id
         if saved is None or changed_device:
             self._persist_light()
         self.kb.connect()
+        self.mouse_dpi = self.mouse.get_dpi() if self.mouse else None
         self._apply_lights(reenter=True)
-        if self.page == "lighting":
+        if self.page == "lighting" or self.mouse:
             self._page()
 
     def _migrate_kd87a(self):
@@ -529,8 +551,11 @@ class LumaKeys(tk.Tk):
         if legacy is not None:
             self.light.update(legacy)
             self.light["keys"] = address_colors(legacy.get("keys", {}))
+        profiles_path = APP_DIR / "profiles.json"
+        if not profiles_path.is_file():
+            profiles_path = RESOURCE_DIR / "profiles.json"
         self.light["profiles"] = {
-            name: address_colors(colors) for name, colors in read_object(APP_DIR / "profiles.json").items()
+            name: address_colors(colors) for name, colors in read_object(profiles_path).items()
             if isinstance(colors, dict)
         }
 
@@ -538,6 +563,10 @@ class LumaKeys(tk.Tk):
         if self.kb and self.kb.driver_name == "OpenRGB SDK":
             return f"{len(self.kb.keys)} LED · OpenRGB"
         return "Без устройства" if not self.kb else self.kb.driver_name
+
+    @property
+    def device_role(self):
+        return self.candidate.role if self.candidate else "keyboard"
 
     def _status(self):
         if not hasattr(self, "footer"):
@@ -547,11 +576,11 @@ class LumaKeys(tk.Tk):
         elif self.kb and self.kb.connected and self.applied:
             label = f"●  Подключено   ·   {self.candidate.detail}"
         elif self.candidate:
-            label = "○  Ожидание клавиатуры · подключение восстановится автоматически"
+            label = "○  Ожидание устройства · подключение восстановится автоматически"
         elif self.candidates:
-            label = "○  Выберите клавиатуру из списка"
+            label = "○  Выберите устройство из списка"
         else:
-            label = "○  Подключите совместимую клавиатуру или запустите сервер OpenRGB"
+            label = "○  Подключите совместимое устройство или запустите сервер OpenRGB"
         self.footer.configure(text=label)
 
     def _save(self):

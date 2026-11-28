@@ -92,16 +92,27 @@ class KeyboardPreview(tk.Canvas):
                              font=("Segoe UI Semibold", 15))
             return
 
+        self.parts = []
+        role = self.app.device_role
+        if role == "mouse":
+            self._draw_mouse(w/2, 49, min(151, (h-67)*.65), h-71, keys, palette)
+            return
+        available_width = w
+        if role == "desk":
+            mouse_width = min(122, max(66, h*.34))
+            available_width -= mouse_width + 80
+            self._draw_mouse(available_width + (w-available_width)/2 - 14, 63,
+                             mouse_width, h-97, self.app.kb.mouse_keys, palette)
+            keys = self.app.kb.keyboard_keys
         cols = max(k.col + k.width for k in keys)
         rows = max(k.row for k in keys) + 1
-        unit = min(45, (w-92) / cols, (h-85) / rows)
-        left = (w - cols * unit) / 2
+        unit = min(45, (available_width-79) / cols, (h-85) / rows)
+        left = (available_width - cols * unit) / 2
         top = 44 + (h-57-rows*unit) / 2
         if unit < 3:
             return
-        rounded(self, left-11, top-9, w-left+11, top+rows*unit+9, 14,
+        rounded(self, left-11, top-9, available_width-left+11, top+rows*unit+9, 14,
                 fill=palette.canvas_bg, outline=palette.border)
-        self.parts = []
         for key in keys:
             x, y = left + key.col * unit, top + key.row * unit
             box = (x+2, y+2, x+key.width*unit-2, y+unit-2)
@@ -118,6 +129,37 @@ class KeyboardPreview(tk.Canvas):
                 self.create_text(x+key.width*unit/2, y+unit/2-1, text=label,
                                  fill=palette.fg_text, font=("Segoe UI", face.cget("size")))
             self.parts.append((key, box, rect, mark))
+
+    def _draw_mouse(self, center, top, width, height, keys, palette):
+        if height < 30:
+            return
+        left, right = center-width/2, center+width/2
+        bottom = top+height
+        rounded(self, left-6, top+5, right+6, bottom+8, width/2, fill=palette.canvas_bg, outline="")
+        rounded(self, left, top, right, bottom, width/2, fill=palette.bg_elev, outline=palette.border)
+        self.create_line(center, top+4, center, top+height*.35, fill=palette.border)
+        rounded(self, center-5, top+height*.13, center+5, top+height*.30, 5,
+                fill=palette.bg_hover, outline=palette.border)
+        if len(keys) == 1:
+            key = keys[0]
+            box = (left+12, bottom-height*.26, right-12, bottom-13)
+            shell = rounded(self, *box, width*.25, fill=palette.bg_elev, outline=palette.border)
+            line = self.create_line(left+width*.31, bottom-height*.14, right-width*.31,
+                                    bottom-height*.14, fill=palette.border, width=3, capstyle=tk.ROUND)
+            self.parts.append((key, box, shell, line))
+            return
+        columns = max(1, math.ceil(math.sqrt(len(keys))))
+        rows = math.ceil(len(keys)/columns)
+        cell = min(width*.66/columns, height*.44/rows)
+        for i, key in enumerate(keys):
+            row, col = divmod(i, columns)
+            x = center + (col-(columns-1)/2)*cell
+            y = top+height*.49 + (row+.5)*cell
+            r = cell*.34
+            box = (x-r, y-r, x+r, y+r)
+            led = self.create_oval(*box, fill=palette.bg_elev, outline=palette.border)
+            mark = self.create_line(x-r*.35, y, x+r*.35, y, fill=palette.border, width=2)
+            self.parts.append((key, box, led, mark))
 
     def _tick(self):
         try:
